@@ -1,0 +1,21 @@
+{
+  "name": "token-saver",
+  "displayName": "Token Saver",
+  "version": "1.1.0",
+  "logo": "assets/logo.svg",
+  "description": "Auto-save 50%+ Antigravity tokens from Turn 1 without hurting conversation quality: tiered T0-T4 subagent model routing (flash_lite/flash/pro), parallel batching, context firewall, KV cache hygiene, and local transcript token audit.",
+  "author": {
+    "name": "schmidtkaylan39-cpu",
+    "url": "https://github.com/schmidtkaylan39-cpu"
+  },
+  "homepage": "https://github.com/schmidtkaylan39-cpu/agy-token-saver",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/schmidtkaylan39-cpu/agy-token-saver"
+  },
+  "suggestedPrompts": [
+    "/token-saver eco",
+    "/token-saver audit",
+    "/token-saver max"
+  ]
+}

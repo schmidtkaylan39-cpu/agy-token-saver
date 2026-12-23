@@ -1,0 +1,348 @@
+#!/usr/bin/env python3
+"""Audit local Antigravity transcript.jsonl files for token waste & routing opportunities.
+
+Zero external dependencies (Python 3.8+ standard library only).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
+HEAVY_MODEL_HINTS = ("pro", "neon", "xhigh", "max", "opus", "ultra", "high")
+LIGHT_MODEL_HINTS = ("flash-lite", "flash_lite", "lite", "mini", "haiku")
+
+
+def configure_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
+def find_brain_dirs() -> list[Path]:
+    home = Path.home()
+    candidates = [
+        home / ".gemini" / "antigravity" / "brain",
+        home / ".gemini" / "antigravity-cli" / "brain",
+        home / ".gemini" / "antigravity-ide" / "brain",
+    ]
+    return [p for p in candidates if p.is_dir()]
+
+
+def discover_transcripts(limit: int) -> list[Path]:
+    found: list[tuple[float, Path]] = []
+    for brain in find_brain_dirs():
+        try:
+            for entry in brain.iterdir():
+                if not entry.is_dir():
+                    continue
+                tpath = entry / ".system_generated" / "logs" / "transcript.jsonl"
+                if tpath.is_file():
+                    try:
+                        found.append((tpath.stat().st_mtime, tpath))
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+    found.sort(key=lambda item: item[0], reverse=True)
+    return [p for _, p in found[:limit]]
+
+
+def _parse_arg_value(raw: Any) -> Any:
+    if isinstance(raw, str):
+        stripped = raw.strip()
+        if (stripped.startswith('"') and stripped.endswith('"')) or (
+            stripped.startswith("{") and stripped.endswith("}")
+        ) or (stripped.startswith("[") and stripped.endswith("]")):
+            try:
+                return json.loads(stripped)
+            except Exception:
+                return raw
+    return raw
+
+
+def _is_heavy_model(model: str) -> bool:
+    m = model.lower()
+    if any(h in m for h in LIGHT_MODEL_HINTS):
+        return False
+    return any(h in m for h in HEAVY_MODEL_HINTS)
+
+
+def audit_transcript(path: Path) -> dict[str, Any]:
+    turns = 0
+    user_turns = 0
+    total_uncached_input = 0
+    total_cache_read = 0
+    warm_total_prompt = 0
+    warm_cache_read = 0
+    total_output = 0
+    peak_context = 0
+
+    models_seen: list[str] = []
+    model_switches: list[dict[str, Any]] = []
+    last_model: str | None = None
+
+    tool_turns = 0
+    total_tool_calls = 0
+    single_tool_turns = 0
+    overprovisioned_turns = 0
+    heavy_tool_outputs = 0
+    image_reads: list[str] = []
+    read_signatures: Counter[tuple[str, Any, Any]] = Counter()
+    subagent_models: Counter[str] = Counter()
+    dsh_calls = 0
+    workflow_calls = 0
+
+    with path.open("r", encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                step = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+
+            stype = step.get("type", "")
+            if stype == "USER_INPUT":
+                user_turns += 1
+                continue
+
+            if stype == "GENERIC":
+                content = step.get("content") or ""
+                truncated = bool(step.get("truncated_fields"))
+                if truncated or len(content) >= 8000:
+                    heavy_tool_outputs += 1
+                continue
+
+            if stype != "PLANNER_RESPONSE":
+                continue
+
+            turns += 1
+            model = str(step.get("model") or "unknown")
+            # Antigravity transcript.jsonl stores uncached/fresh input in input_tokens
+            # and cached prefix tokens in cache_read_tokens; total turn prompt = sum of both.
+            uncached_inp = int(step.get("input_tokens") or 0)
+            cache = int(step.get("cache_read_tokens") or 0)
+            turn_prompt = uncached_inp + cache
+            out = int(step.get("output_tokens") or 0)
+
+            total_uncached_input += uncached_inp
+            total_cache_read += cache
+            total_output += out
+            if turn_prompt > peak_context:
+                peak_context = turn_prompt
+
+            if turns > 1:
+                warm_total_prompt += turn_prompt
+                warm_cache_read += cache
+
+            if not models_seen or models_seen[-1] != model:
+                models_seen.append(model)
+
+            if last_model is not None and model != last_model:
+                model_switches.append(
+                    {
+                        "step": step.get("step_index"),
+                        "from": last_model,
+                        "to": model,
+                        "uncached_input_tokens": uncached_inp,
+                        "cache_read_tokens": cache,
+                    }
+                )
+            last_model = model
+
+            tcalls = step.get("tool_calls") or []
+            if tcalls:
+                tool_turns += 1
+                total_tool_calls += len(tcalls)
+                if len(tcalls) == 1:
+                    single_tool_turns += 1
+
+            # Flag trivial turns (0-1 tool calls, tiny output) on heavy models
+            if _is_heavy_model(model) and len(tcalls) <= 1 and out <= 500:
+                overprovisioned_turns += 1
+
+            for tc in tcalls:
+                name = str(tc.get("name") or "")
+                args = tc.get("args") or {}
+                if name == "read_file":
+                    fpath = str(_parse_arg_value(args.get("Path") or ""))
+                    sline = _parse_arg_value(args.get("StartLine"))
+                    eline = _parse_arg_value(args.get("EndLine"))
+                    if fpath:
+                        read_signatures[(fpath, sline, eline)] += 1
+                        if Path(fpath).suffix.lower() in IMAGE_EXTS:
+                            image_reads.append(Path(fpath).name)
+                elif name == "invoke_subagent":
+                    sm = str(_parse_arg_value(args.get("Model")) or "inherit")
+                    subagent_models[sm] += 1
+                elif name == "run_workflow":
+                    workflow_calls += 1
+                elif "dsh_run" in name:
+                    dsh_calls += 1
+
+    dup_reads = {
+        f"{Path(k[0]).name} ({k[1] or 1}-{k[2] or 'EOF'})": v
+        for k, v in read_signatures.items()
+        if v > 1
+    }
+    total_prompt_tokens = total_uncached_input + total_cache_read
+    warm_cache_hit_pct = (warm_cache_read / warm_total_prompt * 100.0) if warm_total_prompt > 0 else 0.0
+    avg_tools_per_turn = (total_tool_calls / tool_turns) if tool_turns > 0 else 0.0
+
+    # Estimate avoidable token share (conservative heuristic capped at 75%)
+    est_saving_pct = 0
+    issues: list[str] = []
+    if model_switches:
+        cache_drops = sum(1 for sw in model_switches if sw["cache_read_tokens"] == 0)
+        issues.append(
+            f"會話中途切換主模型 {len(model_switches)} 次（其中 {cache_drops} 次 KV Cache 歸零），請避免溫熱會話換模型。"
+        )
+        est_saving_pct += min(25, 12 * len(model_switches))
+    if single_tool_turns >= 3 and avg_tools_per_turn < 1.8:
+        issues.append(
+            f"單工具串行輪次偏高（{single_tool_turns}/{tool_turns} 輪，平均 {avg_tools_per_turn:.2f} 工具/輪），合併並行可大幅砍 O(N^2) 輸入。"
+        )
+        est_saving_pct += 20
+    if dup_reads:
+        issues.append(f"重複讀取相同檔案區間 {len(dup_reads)} 處，請避免重複 read_file。")
+        est_saving_pct += 8
+    if image_reads:
+        issues.append(
+            f"主會話直接讀取圖片 {len(image_reads)} 次（{', '.join(image_reads[:3])}），建議改派 flash 子代理只回純文字結論。"
+        )
+        est_saving_pct += 15
+    if heavy_tool_outputs >= 3:
+        issues.append(
+            f"主會話累積 {heavy_tool_outputs} 次大型工具輸出（≥8KB 或截斷），建議改用 compact 輸出或由子代理先摘要。"
+        )
+        est_saving_pct += 12
+    if peak_context >= 120_000 or turns >= 15:
+        issues.append(
+            f"上下文偏長（峰值 {peak_context:,} tokens / {turns} 輪），建議於階段轉換時執行 /compact 或開新會話。"
+        )
+        est_saving_pct += 15
+    if overprovisioned_turns >= 3 and not subagent_models and dsh_calls == 0:
+        issues.append(
+            f"高階模型承擔 {overprovisioned_turns} 輪輕量步驟且未分流子代理，開啟 /token-saver auto 可將 T1/T2 改派 flash_lite/flash。"
+        )
+        est_saving_pct += 18
+
+    est_saving_pct = min(75, est_saving_pct)
+    if not issues:
+        issues.append("本次會話批次與緩存控制良好，未檢出明顯浪費熱點。")
+
+    # Derive conversation ID from path: .../brain/<conv-id>/.system_generated/logs/transcript.jsonl
+    conv_id = path.parents[2].name if len(path.parents) >= 3 else path.stem
+
+    return {
+        "conversation_id": conv_id,
+        "path": str(path),
+        "models": models_seen,
+        "user_turns": user_turns,
+        "planner_turns": turns,
+        "total_input_tokens": total_prompt_tokens,
+        "total_cache_read_tokens": total_cache_read,
+        "uncached_input_tokens": total_uncached_input,
+        "total_output_tokens": total_output,
+        "peak_context_tokens": peak_context,
+        "warm_cache_hit_pct": round(warm_cache_hit_pct, 1),
+        "avg_tools_per_tool_turn": round(avg_tools_per_turn, 2),
+        "single_tool_turns": single_tool_turns,
+        "tool_turns": tool_turns,
+        "model_switches": model_switches,
+        "duplicate_reads": dup_reads,
+        "image_reads_count": len(image_reads),
+        "heavy_tool_outputs": heavy_tool_outputs,
+        "subagent_models": dict(subagent_models),
+        "workflow_calls": workflow_calls,
+        "dsh_calls": dsh_calls,
+        "estimated_saving_pct": est_saving_pct,
+        "recommendations": issues,
+    }
+
+
+def format_report(reports: list[dict[str, Any]]) -> str:
+    if not reports:
+        return "找不到本機 Antigravity transcript.jsonl 紀錄。"
+
+    lines: list[str] = ["=== Antigravity Token Saver 會話稽核報告 ==="]
+    total_in = sum(r["total_input_tokens"] for r in reports)
+    total_cache = sum(r["total_cache_read_tokens"] for r in reports)
+    total_out = sum(r["total_output_tokens"] for r in reports)
+    lines.append(
+        f"統計範圍: {len(reports)} 個會話 | 總輸入: {total_in:,}（緩存命中: {total_cache:,}）| 總輸出: {total_out:,}"
+    )
+
+    for idx, r in enumerate(reports, 1):
+        lines.append("")
+        lines.append(
+            f"[{idx}] 會話 {r['conversation_id'][:12]} | 模型: {' -> '.join(r['models'])}"
+        )
+        lines.append(
+            f"    輪次: {r['planner_turns']} (用戶 {r['user_turns']}) | "
+            f"峰值上下文: {r['peak_context_tokens']:,} | "
+            f"溫熱緩存命中: {r['warm_cache_hit_pct']}% | "
+            f"未緩存輸入: {r['uncached_input_tokens']:,} | 輸出: {r['total_output_tokens']:,}"
+        )
+        offload_parts = []
+        if r["subagent_models"]:
+            offload_parts.append(f"subagent={r['subagent_models']}")
+        if r["workflow_calls"]:
+            offload_parts.append(f"workflow={r['workflow_calls']}")
+        if r["dsh_calls"]:
+            offload_parts.append(f"dsh={r['dsh_calls']}")
+        offload_str = ", ".join(offload_parts) if offload_parts else "無（全跑主模型）"
+        lines.append(
+            f"    並行效率: {r['avg_tools_per_tool_turn']} 工具/輪（單工具輪 {r['single_tool_turns']}/{r['tool_turns']}）| "
+            f"分流: {offload_str} | 預估可省: ~{r['estimated_saving_pct']}%"
+        )
+        for rec in r["recommendations"][:3]:
+            lines.append(f"    - {rec}")
+    return "\n".join(lines)
+
+
+def main() -> int:
+    configure_stdio()
+    parser = argparse.ArgumentParser(
+        description="Audit local Antigravity transcript.jsonl files for token waste."
+    )
+    parser.add_argument("--path", type=str, help="Explicit path to a transcript.jsonl file")
+    parser.add_argument(
+        "--latest",
+        type=int,
+        default=1,
+        help="Audit the N most recent sessions (default: 1, max: 20)",
+    )
+    parser.add_argument("--json", action="store_true", help="Output raw JSON")
+    args = parser.parse_args()
+
+    if args.path:
+        paths = [Path(args.path)]
+        if not paths[0].is_file():
+            print(f"Error: file not found: {paths[0]}", file=sys.stderr)
+            return 1
+    else:
+        limit = max(1, min(20, args.latest))
+        paths = discover_transcripts(limit)
+
+    reports = [audit_transcript(p) for p in paths]
+    if args.json:
+        print(json.dumps(reports, ensure_ascii=False, indent=2))
+    else:
+        print(format_report(reports))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
