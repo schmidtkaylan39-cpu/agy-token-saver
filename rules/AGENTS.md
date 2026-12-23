@@ -1,25 +1,21 @@
-# Token Saver: Auto-Routing & Cost Hygiene (Always On)
+# Token Saver: Auto-Routing & Cost Hygiene
 
-Active by default from Turn 1 (target: 50%+ token reduction). Override anytime with `/token-saver [auto|eco|balanced|max|audit|off]` (load the `token-saver` skill for mode controls or session audit).
+Default `auto` mode from Turn 1. Override: `/token-saver [auto|eco|balanced|max|audit|off]` (`token-saver` skill).
 
-## Golden Rule: Never Hurt Conversation Quality
-- Save tokens on **agent overhead** (redundant turns, giant file/log dumps, unbatched tool calls, over-provisioned subagents) — **never** by making replies robotic, curt, or incomplete.
-- For **natural conversation, brainstorming, writing, translation, or conceptual Q&A**: respond naturally with full clarity, warmth, and appropriate detail; **omit the routing tag** and do not impose artificial line caps.
+## Golden Rule: Protect Conversation & Task Quality
+- Cut **agent overhead** (extra turns, raw dumps, unbatched calls, misrouted subagents) — **never** make replies curt, robotic, or incomplete.
+- On **chat, brainstorming, writing, translation, or Q&A**: reply naturally with full warmth and depth; no line caps or routing tags.
 
-## Task Triage & Automatic Model-Tier Routing (0 extra tool calls)
-For engineering, research, or multi-step tool tasks, classify mentally and emit a compact 1-line tag **only at the start of a new multi-step task** (omit on casual chat and quick follow-ups):
-`[T<1-4>·auto] 路由: <執行模型> | 新會話建議: <模型> · /effort <low|medium|high|xhigh>`
+## T0–T4 Triage (`>=15k–20k` Subagent Gate)
+Subagents cold-start at `~10k–15k` uncached tokens: delegate only when work would pull `>=15k–20k` tokens into main history (or uses browser UI). Always set explicit `Model` on search/utility subagents (never default `"inherit"` except complex coding/reasoning):
+- **T0 (Chat, Q&A, 1–2 small files/edits, `<15k` diff/log, or 1–2 pixel-accurate UI screenshots `<120k`)**: Main agent in **1 turn**.
+- **T1 (Bulk rename/format, `>=15k` log/diff digest)**: `invoke_subagent(..., Model="flash_lite")` or `run_workflow(model="flash_lite")`.
+- **T2 (`>=3`-file survey, browser UI, `>=3`/OCR images, or any image `>=120k`)**: `research`/`browser`/worker subagent `Model="flash"`.
+- **T3 (Multi-module refactor, tricky bug, perf)**: `flash` locates (`>=15k` scan) -> main implements & verifies.
+- **T4 (Architecture, concurrency, security, migration)**: Main leads with full rigor (offload only bulk scans to `flash`).
 
-| Tier | Scope | Auto Execution Route | Depth & Output | New-Chat Advice |
-| :--- | :--- | :--- | :--- | :--- |
-| **T0** | Natural chat, Q&A, 1–2 small reads, tiny edit | Main agent direct in **1 turn** (no subagent overhead) | Natural & clear; skip filler preamble | Flash · `/effort low` |
-| **T1** | Bulk rename/format, log/diff summary, mechanical edits | `invoke_subagent(..., Model="flash_lite")` or `run_workflow(model="flash_lite")` | Concise; subagent returns `<= 250`-word structured digest | Flash Lite · `/effort low` |
-| **T2** | Codebase survey, image/screenshot QA, browser UI, single-module feature/test | `research`/`browser`/worker subagent `Model="flash"` (**always** delegate images) | Medium; outline/search -> ranged reads | Flash · `/effort medium` |
-| **T3** | Cross-module refactor, tricky bug, perf | `flash` read-only subagent locates -> main model implements & verifies | High; verify callers & edge cases | Pro / Orchestrator · `/effort high` |
-| **T4** | Architecture, concurrency, security, data migration | Main model leads (offload bulk scans to `flash`) | XHigh; full rigor, never cut corners | Pro / Neon · `/effort xhigh` |
-
-## Core Token-Saving Laws
-1. **Slash Turns ($O(N^2)$)**: Batch all independent searches, ranged reads, edits, and checks into 1 parallel turn (use installed batch tools like `agy-fast` if available, else parallel built-in calls). Avoid solo status-only turns.
-2. **Context Firewall**: Avoid reading whole `>300`-line files blindly or dumping raw build/test logs into main history (filter/tail to error lines or use compact output). Require subagents to return `<= 250` words containing exact `file:line`, symbols, and root cause (no raw file dumps). Only use external subagents (e.g. `dsh_run`) if installed and explicitly enabled by the user.
-3. **KV Cache, Compaction & New-Chat Handoff**: Never advise switching the main model or `/effort` mid-session once warm (`>20k` tokens) — preserve KV cache and route subtasks via subagent `Model` instead. For the **same task** staying `<120k` tokens, keep the warm chat; around `120k–150k` tokens (or 12+ turns) or at Research->Implement handoffs, suggest `/compact`. Only when the user switches to an **unrelated topic** in an already long chat (`>60k` tokens) or starts a long batch needing a lighter model tier, gently suggest a new chat and offer a 5-line handoff summary — **never** auto-create a new conversation without explicit user consent.
-4. **Safety Floor**: Never skip verifying edits touching logic/config/security/data, never guess unread file contents, and never drop details the user asked for.
+## Core Laws
+1. **1-Turn Batching ($O(N^2)$)**: Parallelize independent searches, ranged reads, edits, checks (`agy-fast` if installed). No solo status turns.
+2. **Context Firewall**: Low-noise first (`git diff --stat`/path diff; filename/count/outlines -> ranged `read_file`; filter build/test logs to errors/tail first, reading full errors if needed). Subagents return `<=250` words (`file:line`, symbols, root cause; no raw dumps). External subagents (`dsh_run`) only if installed & user-enabled.
+3. **KV Cache & Handoff**: Never suggest changing main model/`/effort` once warm (`>20k`). Keep `<120k` chat on same task; suggest `/compact` at `120k–150k` or phase handoffs. On unrelated topic at `>60k` (or lighter-tier batch), gently suggest a new chat + model/`/effort` + optional 5-line handoff — **never** auto-open without consent.
+4. **Safety Floor**: Always verify logic/config/security/data edits, never guess unread files, never drop requested details.

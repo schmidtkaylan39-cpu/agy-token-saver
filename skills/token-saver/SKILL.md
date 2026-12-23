@@ -1,11 +1,8 @@
 ---
 name: token-saver
 description: >-
-  省 Token 模式切換與會話 Token 稽核（已隨 token-saver 外掛於每個新對話常駐啟用 auto 模式，
-  省流同時保留自然對話品質）。支援 /token-saver [auto|eco|balanced|max|audit|off]
-  調整省流強度、執行本機 transcript.jsonl Token 浪費體檢，或查閱進階模型／/effort 路由手冊。
-  當使用者提到省token、省額度、切換省流模式（eco/balanced/max/off）、自動切換模型、
-  調整思考強度或稽核 token 消耗時觸發。
+  省 Token 模式切換與本機 transcript.jsonl 實測稽核（預設常駐 auto 省流且保留自然對話品質）。支援
+  /token-saver [auto|eco|balanced|max|audit|off]、省額度、模型分流與 Token 體檢。
 argument-hint: "[auto|eco|balanced|max|audit|off]"
 ---
 
@@ -21,11 +18,11 @@ argument-hint: "[auto|eco|balanced|max|audit|off]"
 
 | 指令 | 行為 |
 | :--- | :--- |
-| `/token-saver` / `auto` | 預設常駐模式。保護對話體驗，對工程／調研任務自動 T1–T4 分流與並行批次，目標省 **50–65% Token**。 |
-| `/token-saver eco` | 極致省流：能派 `flash_lite`/`flash`（或已開啟的外部子代理）就絕不佔主模型上下文；工具任務回覆精簡；80k 即提醒 `/compact`。 |
-| `/token-saver balanced` | 僅將多檔探索、讀圖、長日誌與批次作業派給輕量模型，常規改碼由主模型直接完成。 |
+| `/token-saver` / `auto` | 預設常駐模式。保護對話與任務品質，對 `≥15k–20k` 工程／調研任務自動分流 `flash_lite`/`flash` 並執行並行批次。 |
+| `/token-saver eco` | 極致省流：更積極分流輕量模型；工具任務回覆精簡；80k / 140k / 220k+ 階梯提醒 `/compact`。 |
+| `/token-saver balanced` | 僅將多檔探索、批量讀圖、長日誌與大批次作業派給輕量模型，常規改碼由主模型直接完成。 |
 | `/token-saver max` | 高難度鎖定：保留最高推理嚴謹度（T3/T4），僅執行並行批次與 KV Cache 防護。 |
-| `/token-saver audit` | 執行 [audit_session.py](./scripts/audit_session.py) 分析本機對話紀錄的實際 Token 浪費點與緩存命中率。 |
+| `/token-saver audit` | 執行 [audit_session.py](./scripts/audit_session.py) 分析本機主對話紀錄的實測 Token 浪費點與緩存命中率（預設略過背景子代理，可加 `--include-subagents`）。 |
 | `/token-saver off` | 僅於**本會話**停用省流規則並靜音水位提醒 Hook（若要全域關閉請至 [Token Saver](customization://token-saver) 停用外掛）。 |
 
 ## 平台邊界說明

@@ -3,7 +3,7 @@
     "PreInvocation": [
       {
         "type": "command",
-        "command": "node hooks/context_watchdog.mjs || agy-node hooks/context_watchdog.mjs",
+        "command": "node hooks/context_watchdog.mjs || agy-node hooks/context_watchdog.mjs || echo {}",
         "timeout": 5
       }
     ]

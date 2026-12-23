@@ -38,7 +38,19 @@ def find_brain_dirs() -> list[Path]:
     return [p for p in candidates if p.is_dir()]
 
 
-def discover_transcripts(limit: int) -> list[Path]:
+def _has_user_input(path: Path) -> bool:
+    """Fast scan: true for real user conversations, false for background subagent logs."""
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if '"USER_INPUT"' in line:
+                    return True
+    except OSError:
+        return False
+    return False
+
+
+def discover_transcripts(limit: int, include_subagents: bool = False) -> tuple[list[Path], int]:
     found: list[tuple[float, Path]] = []
     for brain in find_brain_dirs():
         try:
@@ -54,7 +66,19 @@ def discover_transcripts(limit: int) -> list[Path]:
         except OSError:
             pass
     found.sort(key=lambda item: item[0], reverse=True)
-    return [p for _, p in found[:limit]]
+    if include_subagents:
+        return [p for _, p in found[:limit]], 0
+
+    selected: list[Path] = []
+    skipped_subagents = 0
+    for _, tpath in found:
+        if _has_user_input(tpath):
+            selected.append(tpath)
+            if len(selected) >= limit:
+                break
+        else:
+            skipped_subagents += 1
+    return selected, skipped_subagents
 
 
 def _parse_arg_value(raw: Any) -> Any:
@@ -215,7 +239,7 @@ def audit_transcript(path: Path) -> dict[str, Any]:
             f"會話中途切換主模型 {len(model_switches)} 次（其中 {cache_drops} 次 KV Cache 歸零），請避免溫熱會話換模型。"
         )
         est_saving_pct += min(25, 12 * len(model_switches))
-    if single_tool_turns >= 3 and avg_tools_per_turn < 1.8:
+    if user_turns > 0 and single_tool_turns >= 3 and avg_tools_per_turn < 1.8:
         issues.append(
             f"單工具串行輪次偏高（{single_tool_turns}/{tool_turns} 輪，平均 {avg_tools_per_turn:.2f} 工具/輪），合併並行可大幅砍 O(N^2) 輸入。"
         )
@@ -223,24 +247,30 @@ def audit_transcript(path: Path) -> dict[str, Any]:
     if dup_reads:
         issues.append(f"重複讀取相同檔案區間 {len(dup_reads)} 處，請避免重複 read_file。")
         est_saving_pct += 8
-    if image_reads:
+    if len(image_reads) >= 3 or (image_reads and peak_context >= 120_000):
         issues.append(
-            f"主會話直接讀取圖片 {len(image_reads)} 次（{', '.join(image_reads[:3])}），建議改派 flash 子代理只回純文字結論。"
+            f"大量或長對話讀圖 {len(image_reads)} 次（{', '.join(image_reads[:3])}），建議 ≥3 張或 >120k 時改派 flash 子代理回傳文字結論。"
         )
         est_saving_pct += 15
     if heavy_tool_outputs >= 3:
         issues.append(
-            f"主會話累積 {heavy_tool_outputs} 次大型工具輸出（≥8KB 或截斷），建議改用 compact 輸出或由子代理先摘要。"
+            f"主會話累積 {heavy_tool_outputs} 次大型工具輸出（≥8KB 或截斷），建議先用 --stat/count/大綱或篩選錯誤尾段。"
         )
         est_saving_pct += 12
-    if peak_context >= 120_000 or turns >= 15:
+    if peak_context >= 120_000:
         issues.append(
-            f"上下文偏長（峰值 {peak_context:,} tokens / {turns} 輪），建議於階段轉換時執行 /compact 或開新會話。"
+            f"上下文偏長（峰值 {peak_context:,} tokens / {turns} 輪），建議於 120k–180k 階段轉換時執行 /compact 或換主題開新會話。"
         )
-        est_saving_pct += 15
+        est_saving_pct += 25 if peak_context >= 280_000 else 15
+    inherit_calls = int(subagent_models.get("inherit", 0))
+    if inherit_calls > 0 and any(_is_heavy_model(m) for m in models_seen):
+        issues.append(
+            f"高階主模型下有 {inherit_calls} 次子代理未指定輕量 Model（預設 inherit），探索/摘要建議顯式填 flash 或 flash_lite。"
+        )
+        est_saving_pct += 10
     if overprovisioned_turns >= 3 and not subagent_models and dsh_calls == 0:
         issues.append(
-            f"高階模型承擔 {overprovisioned_turns} 輪輕量步驟且未分流子代理，開啟 /token-saver auto 可將 T1/T2 改派 flash_lite/flash。"
+            f"高階模型承擔 {overprovisioned_turns} 輪輕量步驟且未分流子代理，≥15k 掃描/摘要可改派 flash_lite/flash。"
         )
         est_saving_pct += 18
 
@@ -285,16 +315,17 @@ def audit_transcript(path: Path) -> dict[str, Any]:
     }
 
 
-def format_report(reports: list[dict[str, Any]]) -> str:
+def format_report(reports: list[dict[str, Any]], skipped_subagents: int = 0) -> str:
     if not reports:
-        return "找不到本機 Antigravity transcript.jsonl 紀錄。"
+        return "找不到本機 Antigravity 使用者對話 transcript.jsonl 紀錄（若要含子代理請加 --include-subagents）。"
 
     lines: list[str] = ["=== Antigravity Token Saver 會話稽核報告 ==="]
     total_in = sum(r["total_input_tokens"] for r in reports)
     total_cache = sum(r["total_cache_read_tokens"] for r in reports)
     total_out = sum(r["total_output_tokens"] for r in reports)
+    skip_note = f"（已自動略過 {skipped_subagents} 筆背景子代理紀錄）" if skipped_subagents > 0 else ""
     lines.append(
-        f"統計範圍: {len(reports)} 個會話 | 總輸入: {total_in:,}（緩存命中: {total_cache:,}）| 總輸出: {total_out:,}"
+        f"統計範圍: {len(reports)} 個主會話{skip_note} | 總輸入: {total_in:,}（緩存命中: {total_cache:,}）| 總輸出: {total_out:,}"
     )
 
     for idx, r in enumerate(reports, 1):
@@ -342,9 +373,15 @@ def main() -> int:
         default=1,
         help="Audit the N most recent sessions (default: 1, max: 20)",
     )
+    parser.add_argument(
+        "--include-subagents",
+        action="store_true",
+        help="Include background subagent transcripts (user_turns == 0) in --latest discovery",
+    )
     parser.add_argument("--json", action="store_true", help="Output raw JSON")
     args = parser.parse_args()
 
+    skipped_subagents = 0
     if args.path:
         paths = [Path(args.path)]
         if not paths[0].is_file():
@@ -352,13 +389,13 @@ def main() -> int:
             return 1
     else:
         limit = max(1, min(20, args.latest))
-        paths = discover_transcripts(limit)
+        paths, skipped_subagents = discover_transcripts(limit, include_subagents=args.include_subagents)
 
     reports = [audit_transcript(p) for p in paths]
     if args.json:
         print(json.dumps(reports, ensure_ascii=False, indent=2))
     else:
-        print(format_report(reports))
+        print(format_report(reports, skipped_subagents=skipped_subagents))
     return 0
 
 
