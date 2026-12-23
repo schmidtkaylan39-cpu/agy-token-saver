@@ -1,16 +1,16 @@
 #!/usr/bin/env node
 /**
- * Token Saver v1.5 — Zero-Model-Token Waste Auditor, 500k Switch-Chat Alarm,
- * Standalone UI Alert Banner & Desktop Popup (PostInvocation Hook)
+ * Token Saver v1.6 — Zero-Model-Token Waste Auditor, 300k Anti-Degradation Switch-Chat Alarm,
+ * Auto Seamless Handoff Generator + 1-Click Clipboard Popup & Standalone UI Alert (PostInvocation Hook)
  *
  * Fires after each model step; acts only on the final step of a real user turn (0 tool_calls).
- * - Calculates exact wasted tokens in the turn from transcript.jsonl (mid-session model-switch
+ * - Audits exact wasted tokens in the turn from transcript.jsonl (mid-session model-switch
  *   KV cache busts, uncompacted excess context above eco 80k / auto 120k, /token-saver off, or
- *   giant raw dumps).
- * - Triggers a mandatory 500,000-token (50萬 Token) Switch-Conversation Alarm when single-turn
- *   context >= 500k (or a milestone reminder every 500k cumulative uncached+output tokens).
- * - Renders a standalone native ERROR_MESSAGE alert card in Antigravity UI (0 model tokens,
- *   never mixed into AI reply text) + spawns a non-blocking topmost OS popup dialog.
+ *   giant raw uncached dumps).
+ * - Anti-Degradation Switch-Chat System (300,000 / 30萬 tokens, or >=2 prior /compact + >=140k,
+ *   or manual `/token-saver handoff`): automatically compiles a structured ~800-token seamless
+ *   HANDOFF.md from transcript.jsonl (0 model tokens) and pops up a 1-click "Copy to Clipboard"
+ *   dialog so the user can open a new chat and press Ctrl+V with 0% context loss & 100% peak IQ.
  */
 
 import { spawn } from "node:child_process";
@@ -18,12 +18,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const MAX_SCAN_BYTES = 4 * 1024 * 1024; // 4 MB covers 300+ turns of compact transcript.jsonl in <4ms
+const MAX_SCAN_BYTES = 4 * 1024 * 1024; // 4 MB covers 300+ compact transcript turns in <5ms
 const MAX_STATE_ENTRIES = 60;
 const STATE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 const POPUP_TIMEOUT_SEC = 18;
-const SWITCH_CHAT_LIMIT = 500000; // 50萬 Token 換對話上限
+const SWITCH_CHAT_LIMIT = 300000; // 30萬 Token 防降智強制換對話紅線
+const MAX_SAFE_COMPACTS = 2; // 超過 2 次 /compact 再爆高水位建議改走交接換窗防失憶
 const POPUP_LADDER_STEP = 60000;
 
 function readStdin() {
@@ -40,7 +41,7 @@ function toAsciiJson(obj) {
   });
 }
 
-function getStateFilePath() {
+function getBaseDataDir() {
   const baseDir = process.env.PLUGIN_DATA
     ? path.resolve(process.env.PLUGIN_DATA)
     : path.join(os.tmpdir(), "agy-token-saver-watchdog");
@@ -49,7 +50,11 @@ function getStateFilePath() {
   } catch {
     // Best-effort
   }
-  return path.join(baseDir, "watchdog-state.json");
+  return baseDir;
+}
+
+function getStateFilePath() {
+  return path.join(getBaseDataDir(), "watchdog-state.json");
 }
 
 function loadState(stateFile) {
@@ -78,12 +83,45 @@ function saveState(stateFile, state) {
   }
 }
 
+function parseArgVal(raw) {
+  if (typeof raw !== "string") return raw;
+  const s = raw.trim();
+  if (
+    (s.startsWith('"') && s.endsWith('"')) ||
+    (s.startsWith("{") && s.endsWith("}")) ||
+    (s.startsWith("[") && s.endsWith("]"))
+  ) {
+    try {
+      return JSON.parse(s);
+    } catch {
+      return raw;
+    }
+  }
+  return raw;
+}
+
+function cleanUserRequestText(rawContent) {
+  const s = String(rawContent || "");
+  const m = s.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i);
+  const body = (m ? m[1] : s.replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, "")).trim();
+  return body.replace(/\s+/g, " ").slice(0, 260);
+}
+
+function cleanCheckpointSummary(rawContent) {
+  const s = String(rawContent || "");
+  const m = s.match(/<summary>\s*([\s\S]*?)\s*<\/summary>/i);
+  const body = (m ? m[1] : s).trim();
+  return body.slice(0, 700);
+}
+
 function analyzeTranscript(transcriptPath) {
   const empty = {
     isUserConv: false,
     prevPlanner: null,
     turnSteps: [],
     cumRealTokens: 0,
+    checkpointCount: 0,
+    allEvents: [],
   };
   if (!transcriptPath || !fs.existsSync(transcriptPath)) return empty;
   const stat = fs.statSync(transcriptPath);
@@ -101,7 +139,6 @@ function analyzeTranscript(transcriptPath) {
 
   let isUserConv = false;
   if (start > 0) {
-    // Also peek first 16 KB if file exceeded 4 MB so step 0 USER_INPUT is never missed
     const headBuf = Buffer.alloc(Math.min(stat.size, 16384));
     const hfd = fs.openSync(transcriptPath, "r");
     try {
@@ -116,13 +153,15 @@ function analyzeTranscript(transcriptPath) {
   const minIdx = start > 0 ? 1 : 0;
   const events = [];
   let cumRealTokens = 0;
+  let checkpointCount = 0;
 
   for (let i = minIdx; i < lines.length; i++) {
     const line = lines[i].trim();
     if (!line) continue;
     const hasUser = line.includes('"USER_INPUT"');
     const hasPlanner = line.includes('"PLANNER_RESPONSE"');
-    if (!hasUser && !hasPlanner) continue;
+    const hasCheckpoint = line.includes('"CHECKPOINT"');
+    if (!hasUser && !hasPlanner && !hasCheckpoint) continue;
     try {
       const obj = JSON.parse(line);
       if (!obj) continue;
@@ -131,6 +170,9 @@ function analyzeTranscript(transcriptPath) {
         events.push(obj);
       } else if (obj.type === "PLANNER_RESPONSE") {
         cumRealTokens += Number(obj.input_tokens || 0) + Number(obj.output_tokens || 0);
+        events.push(obj);
+      } else if (obj.type === "CHECKPOINT") {
+        checkpointCount += 1;
         events.push(obj);
       }
     } catch {
@@ -153,6 +195,8 @@ function analyzeTranscript(transcriptPath) {
       prevPlanner: planners.length >= 2 ? planners[planners.length - 2] : null,
       turnSteps: planners.length >= 1 ? [planners[planners.length - 1]] : [],
       cumRealTokens,
+      checkpointCount,
+      allEvents: events,
     };
   }
 
@@ -171,7 +215,170 @@ function analyzeTranscript(transcriptPath) {
     }
   }
 
-  return { isUserConv, prevPlanner, turnSteps, cumRealTokens };
+  return {
+    isUserConv,
+    prevPlanner,
+    turnSteps,
+    cumRealTokens,
+    checkpointCount,
+    allEvents: events,
+  };
+}
+
+function buildSeamlessHandoffFile({
+  convId,
+  transcriptPath,
+  artifactDirectoryPath,
+  cwd,
+  workspacePaths,
+  latestContext,
+  cumRealTokens,
+  checkpointCount,
+  allEvents,
+}) {
+  const userRequests = [];
+  const touchedFiles = [];
+  const touchedSet = new Set();
+  const recentSummaries = [];
+  const finalReplies = [];
+  let latestCheckpoint = "";
+
+  const addFile = (fp) => {
+    const clean = String(fp || "").trim();
+    if (!clean || touchedSet.has(clean)) return;
+    touchedSet.add(clean);
+    touchedFiles.push(clean);
+  };
+
+  for (const ev of allEvents) {
+    if (ev.type === "USER_INPUT") {
+      const txt = cleanUserRequestText(ev.content);
+      if (txt && !/^\/compact$/i.test(txt) && !/^\/token-saver(?:\s+\S+)?$/i.test(txt)) {
+        userRequests.push(txt);
+      }
+    } else if (ev.type === "CHECKPOINT" && ev.content) {
+      const cp = cleanCheckpointSummary(ev.content);
+      if (cp) latestCheckpoint = cp;
+    } else if (ev.type === "PLANNER_RESPONSE") {
+      const tcs = Array.isArray(ev.tool_calls) ? ev.tool_calls : [];
+      for (const tc of tcs) {
+        const name = String(tc?.name || "");
+        const args = tc?.args || {};
+        if (name === "write_file" || name === "edit_file") {
+          addFile(parseArgVal(args.Path));
+        } else if (name.includes("apply_edits")) {
+          const baseCwd = String(parseArgVal(args.cwd) || "");
+          const edits = parseArgVal(args.edits);
+          if (Array.isArray(edits)) {
+            for (const ed of edits) {
+              if (ed && ed.path) {
+                addFile(baseCwd ? path.join(baseCwd, String(ed.path)) : String(ed.path));
+              }
+            }
+          }
+        }
+        const sum = parseArgVal(args.toolSummary);
+        if (typeof sum === "string" && sum.trim()) {
+          recentSummaries.push(`${name}: ${sum.trim()}`);
+        }
+      }
+      if (tcs.length === 0 && typeof ev.content === "string" && ev.content.trim()) {
+        finalReplies.push(ev.content.trim());
+      }
+    }
+  }
+
+  const artifactFiles = [];
+  if (artifactDirectoryPath && fs.existsSync(artifactDirectoryPath)) {
+    try {
+      for (const entry of fs.readdirSync(artifactDirectoryPath)) {
+        if (entry.endsWith(".md") && entry.toUpperCase() !== "HANDOFF.MD") {
+          artifactFiles.push(path.join(artifactDirectoryPath, entry));
+        }
+      }
+    } catch {
+      // Ignore unreadable artifact directory
+    }
+  }
+
+  const firstGoal = userRequests.length > 0 ? userRequests[0] : "（未擷取到初始需求）";
+  const recentReqs = userRequests.slice(-5);
+  const recentFiles = touchedFiles.slice(-18);
+  const recentOps = recentSummaries.slice(-6);
+  const lastReply = finalReplies.length > 0 ? finalReplies[finalReplies.length - 1].slice(0, 1100) : "";
+  const wsList = Array.isArray(workspacePaths) && workspacePaths.length > 0 ? workspacePaths.join(", ") : cwd || "（未指定工作區）";
+
+  const mdLines = [
+    `# 🔄 Token Saver 無縫交接包（來自對話 \`${convId.slice(0, 8)}\`）`,
+    "",
+    `> **給新對話 AI 的交接指令**：上一場對話（[開啟原對話](conversation://${convId})）上下文已達 **${fmtNum(latestContext)} tokens**（累計實質消耗 ${fmtNum(cumRealTokens)} tokens，已壓縮 ${checkpointCount} 次），為防超過 30萬 Token 注意力稀釋降智，已切換至本新對話。請直接承接下方進度繼續執行，**不要重複已完成的工作**；若需查閱原對話某步細節，可按需區間讀取舊紀錄 \`${transcriptPath}\`（切勿整檔讀取）。`,
+    "",
+    "## 1. 專案工作區與關聯計畫檔",
+    `- **工作目錄**：\`${wsList}\``,
+  ];
+
+  if (artifactFiles.length > 0) {
+    mdLines.push(`- **原對話 Artifacts 計畫／任務檔**：${artifactFiles.map((f) => `\`${f}\``).join("、")}`);
+  }
+
+  mdLines.push("", "## 2. 任務目標與最近需求演進", `- **初始目標**：${firstGoal}`);
+  if (recentReqs.length > 0) {
+    mdLines.push("- **最近使用者需求（依時間順序）**：");
+    for (const rq of recentReqs) {
+      mdLines.push(`  - ${rq}`);
+    }
+  }
+
+  if (latestCheckpoint) {
+    mdLines.push("", "## 3. 先前階段摘要重點", latestCheckpoint);
+  }
+
+  if (recentFiles.length > 0) {
+    mdLines.push("", "## 4. 已建立／修改的關鍵檔案");
+    for (const fp of recentFiles) {
+      mdLines.push(`- \`${fp}\``);
+    }
+  }
+
+  if (recentOps.length > 0) {
+    mdLines.push("", "## 5. 最近執行的關鍵操作");
+    for (const op of recentOps) {
+      mdLines.push(`- ${op}`);
+    }
+  }
+
+  if (lastReply) {
+    mdLines.push("", "## 6. 上一對話最後完成狀態（AI 最新結論摘錄）", lastReply);
+  }
+
+  mdLines.push("", "---", "請確認已接手上述脈絡，接著協助我繼續進行下一步：");
+
+  const markdown = mdLines.join("\n");
+  const handoffDir = path.join(getBaseDataDir(), "handoffs");
+  let savedPath = "";
+  try {
+    fs.mkdirSync(handoffDir, { recursive: true });
+    const latestFile = path.join(handoffDir, "HANDOFF-latest.md");
+    const archiveFile = path.join(handoffDir, `HANDOFF-${convId.slice(0, 8)}.md`);
+    fs.writeFileSync(latestFile, markdown, "utf8");
+    fs.writeFileSync(archiveFile, markdown, "utf8");
+    savedPath = latestFile;
+  } catch {
+    // Fallback
+  }
+
+  if (artifactDirectoryPath) {
+    try {
+      fs.mkdirSync(artifactDirectoryPath, { recursive: true });
+      const artHandoff = path.join(artifactDirectoryPath, "HANDOFF.md");
+      fs.writeFileSync(artHandoff, markdown, "utf8");
+      if (!savedPath) savedPath = artHandoff;
+    } catch {
+      // Ignore
+    }
+  }
+
+  return { savedPath, markdown };
 }
 
 function fmtK(tokens) {
@@ -194,20 +401,38 @@ function buildErrorBannerResult(userMessage) {
   };
 }
 
-function spawnDesktopPopup(title, message, urgent = false) {
+function spawnDesktopPopup(title, message, handoffFilePath = "") {
   if (process.env.TOKEN_SAVER_NO_POPUP === "1" || process.env.CI) return;
-  const timeout = urgent ? 0 : POPUP_TIMEOUT_SEC; // urgent 500k alarm stays up until dismissed (0 = no auto-close on Win)
+  const hasHandoff = Boolean(handoffFilePath);
   try {
     if (process.platform === "win32") {
       const titleB64 = Buffer.from(title, "utf8").toString("base64");
       const msgB64 = Buffer.from(message, "utf8").toString("base64");
-      // 4112 = 16 (Critical Stop Icon) + 4096 (SystemModal TopMost); 4144 = 48 (Warning Icon) + 4096
-      const flags = urgent ? 4112 : 4144;
-      const winTimeout = urgent ? 45 : timeout;
+      const pathB64 = Buffer.from(handoffFilePath || "", "utf8").toString("base64");
+      const okTitleB64 = Buffer.from("Token Saver 交接就緒", "utf8").toString("base64");
+      const okMsgB64 = Buffer.from(
+        "✅ 無縫交接包已複製到剪貼簿！\n請在 Antigravity 點開新對話，直接按 Ctrl+V 貼上即可無縫接軌。",
+        "utf8"
+      ).toString("base64");
+      // With handoff: 4148 = 4 (Yes/No buttons) + 48 (Warning Icon) + 4096 (SystemModal TopMost). Yes returns 6.
+      // Without handoff: 4144 = 0 (OK) + 48 (Warning Icon) + 4096 (SystemModal TopMost).
+      const flags = hasHandoff ? 4148 : 4144;
+      const winTimeout = hasHandoff ? 45 : POPUP_TIMEOUT_SEC;
       const psCode =
         `$t=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${titleB64}'));` +
         `$m=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${msgB64}'));` +
-        `(New-Object -ComObject WScript.Shell).Popup($m,${winTimeout},$t,${flags})|Out-Null`;
+        `$ws=New-Object -ComObject WScript.Shell;` +
+        `$ans=$ws.Popup($m,${winTimeout},$t,${flags});` +
+        (hasHandoff
+          ? `if($ans -eq 6){` +
+            `$hp=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${pathB64}'));` +
+            `if(Test-Path -LiteralPath $hp){` +
+            `[IO.File]::ReadAllText($hp,[Text.Encoding]::UTF8)|Set-Clipboard;` +
+            `$ot=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${okTitleB64}'));` +
+            `$om=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${okMsgB64}'));` +
+            `$ws.Popup($om,4,$ot,4160)|Out-Null` +
+            `}}`
+          : "");
       const encoded = Buffer.from(psCode, "utf16le").toString("base64");
       const child = spawn(
         "powershell.exe",
@@ -225,23 +450,34 @@ function spawnDesktopPopup(title, message, urgent = false) {
       );
       child.unref();
     } else if (process.platform === "darwin") {
-      const giveUp = urgent ? 45 : POPUP_TIMEOUT_SEC;
-      const appleScript =
-        "on run argv\n" +
-        '  try\n    display notification (item 2 of argv) with title (item 1 of argv) sound name "Basso"\n  end try\n' +
-        `  display alert (item 1 of argv) message (item 2 of argv) as critical giving up after ${giveUp}\n` +
-        "end run";
-      const child = spawn("osascript", ["-e", appleScript, title, message], {
+      const giveUp = hasHandoff ? 45 : POPUP_TIMEOUT_SEC;
+      const appleScript = hasHandoff
+        ? "on run argv\n" +
+          '  try\n    display notification (item 2 of argv) with title (item 1 of argv) sound name "Basso"\n  end try\n' +
+          `  set res to display alert (item 1 of argv) message (item 2 of argv) as critical buttons {"稍後", "複製無縫交接包"} default button "複製無縫交接包" giving up after ${giveUp}\n` +
+          '  if button returned of res is "複製無縫交接包" then\n' +
+          "    do shell script \"pbcopy < \" & quoted form of (item 3 of argv)\n" +
+          '    display notification "請開新對話直接 Cmd+V 貼上即可無縫接軌！" with title "✅ 已複製無縫交接包"\n' +
+          "  end if\n" +
+          "end run"
+        : "on run argv\n" +
+          '  try\n    display notification (item 2 of argv) with title (item 1 of argv) sound name "Basso"\n  end try\n' +
+          `  display alert (item 1 of argv) message (item 2 of argv) as warning giving up after ${giveUp}\n` +
+          "end run";
+      const child = spawn("osascript", ["-e", appleScript, title, message, handoffFilePath], {
         detached: true,
         stdio: "ignore",
       });
       child.unref();
     } else if (process.platform === "linux" && (process.env.DISPLAY || process.env.WAYLAND_DISPLAY)) {
-      const giveUp = urgent ? 45 : POPUP_TIMEOUT_SEC;
-      const shCmd =
-        `zenity --warning --no-markup --timeout=${giveUp} --title="$1" --text="$2" >/dev/null 2>&1 || ` +
-        `notify-send -u critical "$1" "$2" >/dev/null 2>&1`;
-      const child = spawn("sh", ["-c", shCmd, "--", title, message], {
+      const giveUp = hasHandoff ? 45 : POPUP_TIMEOUT_SEC;
+      const shCmd = hasHandoff
+        ? `if zenity --question --no-markup --timeout=${giveUp} --ok-label="複製無縫交接包" --cancel-label="稍後" --title="$1" --text="$2" >/dev/null 2>&1; then ` +
+          `(xclip -selection clipboard < "$3" || xsel --clipboard --input < "$3" || wl-copy < "$3") >/dev/null 2>&1; ` +
+          `notify-send "✅ 已複製無縫交接包" "請開新對話直接 Ctrl+V 貼上！" >/dev/null 2>&1; fi`
+        : `zenity --warning --no-markup --timeout=${giveUp} --title="$1" --text="$2" >/dev/null 2>&1 || ` +
+          `notify-send -u critical "$1" "$2" >/dev/null 2>&1`;
+      const child = spawn("sh", ["-c", shCmd, "--", title, message, handoffFilePath], {
         detached: true,
         stdio: "ignore",
       });
@@ -255,15 +491,15 @@ function spawnDesktopPopup(title, message, urgent = false) {
 function createDefaultRecord() {
   return {
     schemaVersion: SCHEMA_VERSION,
-    mode: "eco", // Aggressive eco mode by default
-    disabled: false, // /token-saver off -> warns every turn with wasted tokens
-    silent: false, // /token-saver mute -> total silence
-    popupEnabled: true, // /token-saver popup-off / popup-on
-    popupAlways: false, // /token-saver popup-always -> OS popup every single turn over limit
+    mode: "eco",
+    disabled: false,
+    silent: false,
+    popupEnabled: true,
+    popupAlways: false,
     warnedSoft: false,
     warnedHard: false,
     lastPopupTier: 0,
-    lastReal500kTier: null, // initialized smoothly on existing sessions
+    lastRealSwitchTier: null,
     lastEvaluatedStep: -1,
     lastModel: "",
     lastContext: 0,
@@ -276,12 +512,14 @@ function migrateRecord(existing) {
   if (existing.schemaVersion === SCHEMA_VERSION) return existing;
   return {
     ...createDefaultRecord(),
-    mode: existing.schemaVersion === 2 && existing.mode ? existing.mode : "eco",
+    mode: existing.schemaVersion >= 2 && existing.mode ? existing.mode : "eco",
     disabled: Boolean(existing.disabled ?? existing.muted),
     silent: Boolean(existing.silent),
     popupEnabled: existing.popupEnabled !== undefined ? Boolean(existing.popupEnabled) : true,
+    popupAlways: Boolean(existing.popupAlways),
     warnedSoft: Boolean(existing.warnedSoft),
     warnedHard: Boolean(existing.warnedHard),
+    lastPopupTier: Number(existing.lastPopupTier || 0),
     lastEvaluatedStep:
       typeof existing.lastEvaluatedStep === "number"
         ? existing.lastEvaluatedStep
@@ -315,6 +553,9 @@ function main() {
   const payload = JSON.parse(raw);
   const convId = String(payload.conversationId || "").trim();
   const transcriptPath = String(payload.transcriptPath || "").trim();
+  const artifactDirectoryPath = String(payload.artifactDirectoryPath || "").trim();
+  const cwd = String(payload.cwd || "").trim();
+  const workspacePaths = Array.isArray(payload.workspacePaths) ? payload.workspacePaths : [];
   const lastUserInput = String(payload.lastUserInput || "");
 
   if (!convId) {
@@ -329,13 +570,16 @@ function main() {
   let stateChanged = isFirstSeen || state[convId]?.schemaVersion !== SCHEMA_VERSION;
 
   // Strict standalone `/token-saver [arg]` command parsing (never matches file paths)
+  let manualHandoffRequested = false;
   const cmdMatch = lastUserInput.match(
-    /(?:^|\s)\/token-saver(?:\s+(eco|auto|balanced|max|off|mute|silent|popup-off|popup-on|popup-always|audit))?(?=\s|$)/i
+    /(?:^|\s)\/token-saver(?:\s+(eco|auto|balanced|max|off|mute|silent|popup-off|popup-on|popup-always|handoff|audit))?(?=\s|$)/i
   );
   if (cmdMatch) {
     const arg = (cmdMatch[1] || "eco").toLowerCase();
     if (arg === "audit") {
       // No state change
+    } else if (arg === "handoff") {
+      manualHandoffRequested = true;
     } else if (arg === "mute" || arg === "silent") {
       if (!rec.silent) {
         rec.silent = true;
@@ -368,7 +612,6 @@ function main() {
         stateChanged = true;
       }
     } else {
-      // eco | auto | balanced | max
       if (rec.mode !== arg || rec.disabled || rec.silent) {
         rec.mode = arg;
         rec.disabled = false;
@@ -378,7 +621,7 @@ function main() {
     }
   }
 
-  if (rec.silent) {
+  if (rec.silent && !manualHandoffRequested) {
     if (stateChanged) {
       rec.updatedAt = Date.now();
       state[convId] = rec;
@@ -388,7 +631,8 @@ function main() {
     return;
   }
 
-  const { isUserConv, prevPlanner, turnSteps, cumRealTokens } = analyzeTranscript(transcriptPath);
+  const { isUserConv, prevPlanner, turnSteps, cumRealTokens, checkpointCount, allEvents } =
+    analyzeTranscript(transcriptPath);
   if (!isUserConv || turnSteps.length === 0) {
     if (stateChanged && isUserConv) {
       rec.updatedAt = Date.now();
@@ -403,7 +647,6 @@ function main() {
   const latestToolCalls = Array.isArray(latest.tool_calls) ? latest.tool_calls : [];
   const latestStepIdx = Number(latest.step_index ?? -1);
 
-  // Wait until the final response of the turn (0 pending tool calls) so we audit the whole turn once
   if (latestToolCalls.length > 0 || (latestStepIdx >= 0 && latestStepIdx === rec.lastEvaluatedStep)) {
     if (stateChanged) {
       rec.updatedAt = Date.now();
@@ -423,7 +666,6 @@ function main() {
   const latestContext = latestUncached + latestCached;
   const latestCacheHitPct = latestContext > 0 ? Math.round((latestCached / latestContext) * 100) : 0;
 
-  // Rearm watermark & popup tiers cleanly after /compact shrinks context
   if (latestContext < Math.round(softLimit * 0.75)) {
     if (rec.warnedSoft || rec.warnedHard || rec.lastPopupTier > 0) {
       rec.warnedSoft = false;
@@ -437,7 +679,6 @@ function main() {
     stateChanged = true;
   }
 
-  // Audit every PLANNER_RESPONSE step in this turn without double-counting
   let runningPrevModel = prevPlanner
     ? String(prevPlanner.model || "")
     : String(rec.lastModel || "");
@@ -497,17 +738,23 @@ function main() {
     runningPrevContext = ctx;
   }
 
-  // Check 500,000-token (50萬) thresholds:
-  // 1) Single-turn context >= 500,000 -> mandatory switch-conversation alarm every turn
-  // 2) Cumulative real uncached+output tokens crossed a new 500,000 milestone (50萬, 100萬...)
-  const isContext500k = latestContext >= SWITCH_CHAT_LIMIT;
+  // Anti-Degradation 300,000-token (30萬) Switch-Chat Triggers:
+  // 1) Single-turn context >= 300,000 -> mandatory switch-chat + seamless handoff every turn
+  // 2) Already /compact'ed >= 2 times and context climbed back >= hardLimit (140k) -> avoid 3rd lossy compact!
+  // 3) Cumulative real uncached+output tokens crossed a new 300,000 milestone (30萬, 60萬...)
+  // 4) Manual `/token-saver handoff` command
+  const isContext300k = latestContext >= SWITCH_CHAT_LIMIT;
+  const isOverCompacted = checkpointCount >= MAX_SAFE_COMPACTS && latestContext >= hardLimit;
   const priorRealTokens = Math.max(0, cumRealTokens - turnRealTokens);
-  const currentReal500kTier = Math.floor(cumRealTokens / SWITCH_CHAT_LIMIT);
-  const baselineReal500kTier =
-    rec.lastReal500kTier !== null && rec.lastReal500kTier !== undefined
-      ? Number(rec.lastReal500kTier)
+  const currentRealSwitchTier = Math.floor(cumRealTokens / SWITCH_CHAT_LIMIT);
+  const baselineRealSwitchTier =
+    rec.lastRealSwitchTier !== null && rec.lastRealSwitchTier !== undefined
+      ? Number(rec.lastRealSwitchTier)
       : Math.floor(priorRealTokens / SWITCH_CHAT_LIMIT);
-  const crossedReal500k = currentReal500kTier > baselineReal500kTier;
+  const crossedReal300k = currentRealSwitchTier > baselineRealSwitchTier;
+
+  const needsSeamlessHandoff =
+    isContext300k || isOverCompacted || crossedReal300k || manualHandoffRequested;
 
   const wasAlreadyWarnedSoft = rec.warnedSoft;
   const currentPopupTier = computeWatermarkPopupTier(latestContext, softLimit, hardLimit);
@@ -516,7 +763,7 @@ function main() {
   if (latestContext >= softLimit) rec.warnedSoft = true;
   if (latestContext >= hardLimit) rec.warnedHard = true;
   if (currentPopupTier > Number(rec.lastPopupTier || 0)) rec.lastPopupTier = currentPopupTier;
-  rec.lastReal500kTier = Math.max(baselineReal500kTier, currentReal500kTier);
+  rec.lastRealSwitchTier = Math.max(baselineRealSwitchTier, currentRealSwitchTier);
   rec.lastEvaluatedStep = latestStepIdx;
   rec.lastModel = String(latest.model || runningPrevModel);
   rec.lastContext = latestContext;
@@ -524,15 +771,21 @@ function main() {
   state[convId] = rec;
   saveState(stateFile, state);
 
-  // Assemble clear, unmissable alert lines
   const reasons = [];
-  if (isContext500k) {
+  if (manualHandoffRequested) {
+    reasons.push("已依指令手動建立無縫交接包");
+  }
+  if (isContext300k) {
     reasons.push(
-      `目前對話上下文已達 ${fmtNum(latestContext)} tokens（突破 50萬 Token 強制換對話上限！）`
+      `目前單輪上下文已達 ${fmtNum(latestContext)} tokens（突破 30萬 Token 防降智換對話紅線！）`
     );
-  } else if (crossedReal500k) {
+  } else if (isOverCompacted) {
     reasons.push(
-      `本對話累計實質消耗（未快取輸入＋輸出）已滿 ${currentReal500kTier * 50}萬（${fmtNum(cumRealTokens)} tokens）換窗提醒線`
+      `本對話已 /compact 過 ${checkpointCount} 次且水位又達 ${fmtK(latestContext)}（再壓第 3 次易失憶降智，強烈建議改走無縫交接換窗）`
+    );
+  } else if (crossedReal300k) {
+    reasons.push(
+      `本對話累計實質消耗（未快取＋輸出）已滿 ${currentRealSwitchTier * 30}萬（${fmtNum(cumRealTokens)} tokens）防降智換窗提醒線`
     );
   }
   if (rec.disabled && totalWastedTokens > 0) {
@@ -541,7 +794,7 @@ function main() {
   if (switchInfo) {
     reasons.push(`中途切換主模型（${switchInfo.from} → ${switchInfo.to}）導致 KV Cache 歸零重算`);
   }
-  if (overLimitSteps > 0 && !isContext500k) {
+  if (overLimitSteps > 0 && !isContext300k && !isOverCompacted) {
     if (wasAlreadyWarnedSoft || latestContext >= hardLimit) {
       reasons.push(
         `上下文已達 ${fmtK(latestContext)}（超過 ${fmtK(softLimit)} 省流線，快取 ${latestCacheHitPct}%）仍未按 /compact 或換窗`
@@ -561,17 +814,39 @@ function main() {
     return;
   }
 
+  let handoffPath = "";
+  if (needsSeamlessHandoff) {
+    const built = buildSeamlessHandoffFile({
+      convId,
+      transcriptPath,
+      artifactDirectoryPath,
+      cwd,
+      workspacePaths,
+      latestContext,
+      cumRealTokens,
+      checkpointCount,
+      allEvents,
+    });
+    handoffPath = built.savedPath;
+  }
+
   const isHardViolation =
     rec.disabled || Boolean(switchInfo) || wasAlreadyWarnedSoft || latestContext >= hardLimit || rawSpikeTokens > 0;
 
   let headerLine;
   let popupTitle;
-  if (isContext500k) {
-    headerLine = "🛑 【Token Saver 50萬 Token 換對話警報】已達 50萬上限，請立即換新對話！";
-    popupTitle = "🛑 50萬 Token 強制換對話警報";
-  } else if (crossedReal500k && totalWastedTokens === 0) {
-    headerLine = `🔔 【Token Saver 50萬 Token 換對話提醒】本對話累計消耗已達 ${currentReal500kTier * 50}萬 tokens！`;
-    popupTitle = "🔔 Token Saver 50萬 Token 換對話提醒";
+  if (manualHandoffRequested && !isContext300k) {
+    headerLine = "📦 【Token Saver 無縫交接包已產出】可一鍵複製貼到新對話！";
+    popupTitle = "📦 Token Saver 無縫交接包就緒";
+  } else if (isContext300k) {
+    headerLine = "🛑 【Token Saver 30萬 Token 防降智警報】已自動產出無縫交接包，請立即換新對話！";
+    popupTitle = "🛑 30萬 Token 防降智換對話（一鍵複製交接）";
+  } else if (isOverCompacted) {
+    headerLine = "🔄 【Token Saver 防失憶換窗建議】已壓縮 2 次＋再破高水位，無縫交接包已備妥！";
+    popupTitle = "🔄 防降智換對話建議（一鍵複製交接）";
+  } else if (crossedReal300k && totalWastedTokens === 0) {
+    headerLine = `🔔 【Token Saver 30萬 Token 換對話提醒】累計消耗滿 ${currentRealSwitchTier * 30}萬，無縫交接包已備妥！`;
+    popupTitle = "🔔 30萬 Token 換對話提醒（一鍵複製交接）";
   } else if (isHardViolation) {
     headerLine = "🚨 【Token Saver 警告】你現在沒有使用省流系統做法！";
     popupTitle = "🚨 Token Saver 省流警告";
@@ -580,34 +855,36 @@ function main() {
     popupTitle = "⚠️ Token Saver 水位提醒";
   }
 
-  const actionHints = [];
-  if (isContext500k) {
-    actionHints.push(
-      "Antigravity 安全限制無法自動幫你切視窗，請立即點左上角開新對話（可先跟 AI 說「給我 5 行交接摘要」）"
-    );
-  } else {
-    if (rec.disabled) actionHints.push("輸入 /token-saver eco 重新開啟激進省流");
-    if (overLimitSteps > 0) actionHints.push("請立即輸入 /compact 壓縮上下文，或換主題開新對話");
-    if (crossedReal500k) actionHints.push("對話已長，當前階段告一段落建議開新對話交接");
-    if (switchInfo) actionHints.push("請固定主模型，改由子代理自動分流");
-  }
-  if (actionHints.length === 0) actionHints.push("大輸出請改由輕量子代理摘要或先執行 /compact");
-
   const lines = [headerLine, `• 原因：${reasons.join("；")}`];
   if (totalWastedTokens > 0) {
     lines.push(
       `• 💸 此次對話浪費了：${fmtNum(totalWastedTokens)} tokens（本輪共 ${turnSteps.length} 次模型呼叫）`
     );
   } else {
-    lines.push(`• 📊 目前單輪上下文：${fmtNum(latestContext)} tokens｜本對話累計實質消耗：${fmtNum(cumRealTokens)} tokens`);
+    lines.push(
+      `• 📊 目前單輪上下文：${fmtNum(latestContext)} tokens｜累計實質消耗：${fmtNum(cumRealTokens)} tokens`
+    );
   }
-  lines.push(`• 👉 建議動作：${actionHints.join("；")}`);
+
+  if (handoffPath) {
+    lines.push(`• 📄 無縫交接檔已自動產出：${handoffPath}`);
+    lines.push(
+      "• 👉 一步無縫接軌：在跳出視窗按【是(Y)】即自動複製交接包 → 點左上角開新對話 → 直接 Ctrl+V 貼上（智商 100% 滿血、進度零遺失）！"
+    );
+  } else {
+    const actionHints = [];
+    if (rec.disabled) actionHints.push("輸入 /token-saver eco 重新開啟激進省流");
+    if (overLimitSteps > 0) actionHints.push("同任務請輸入 /compact 壓縮；若已換話題或想換窗請輸入 /token-saver handoff");
+    if (switchInfo) actionHints.push("請固定主模型，改由子代理自動分流");
+    if (actionHints.length === 0) actionHints.push("大輸出請改由輕量子代理摘要或先執行 /compact");
+    lines.push(`• 👉 建議動作：${actionHints.join("；")}`);
+  }
+
   const alertMessage = lines.join("\n");
 
   const shouldPopup =
-    rec.popupEnabled &&
-    (isContext500k ||
-      crossedReal500k ||
+    (rec.popupEnabled || manualHandoffRequested) &&
+    (needsSeamlessHandoff ||
       rec.disabled ||
       Boolean(switchInfo) ||
       rawSpikeTokens > 0 ||
@@ -615,7 +892,7 @@ function main() {
       rec.popupAlways);
 
   if (shouldPopup) {
-    spawnDesktopPopup(popupTitle, alertMessage, isContext500k);
+    spawnDesktopPopup(popupTitle, alertMessage, handoffPath);
   }
 
   process.stdout.write(toAsciiJson(buildErrorBannerResult(alertMessage)));

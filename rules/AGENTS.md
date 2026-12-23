@@ -1,6 +1,6 @@
-# Token Saver: Aggressive Auto-Routing & Cost Hygiene (`eco` Default)
+# Token Saver: Aggressive Auto-Routing & Anti-Degradation (`eco` Default)
 
-Default **`eco` (aggressive savings)** from Turn 1 while preserving full conversation & task quality. Override: `/token-saver [eco|auto|balanced|max|audit|popup-off|popup-on|popup-always|off|mute]` (`token-saver` skill).
+Default **`eco` (aggressive savings)** from Turn 1 while preserving full conversation & task quality. Override: `/token-saver [eco|auto|balanced|max|handoff|audit|popup-off|popup-on|popup-always|off|mute]` (`token-saver` skill).
 
 ## Golden Rule: Protect Conversation & Task Quality
 - Cut **agent overhead** (extra turns, raw dumps, unbatched calls, misrouted subagents) — **never** make replies curt, robotic, or incomplete.
@@ -17,5 +17,5 @@ Subagents cold-start at `~10k–15k` uncached tokens: delegate whenever work wou
 ## Core Laws
 1. **1-Turn Batching ($O(N^2)$)**: Parallelize independent searches, ranged reads, edits, checks (`agy-fast` if installed). No solo status turns.
 2. **Context Firewall**: Low-noise first (`git diff --stat`/path diff; filename/count/outlines -> ranged `read_file`; filter build/test logs to errors/tail first, reading full errors if needed). Subagents return `<=250` words (`file:line`, symbols, root cause; no raw dumps). External subagents (`dsh_run`) only if installed & user-enabled.
-3. **KV Cache, `/compact`, Topic-Switch & 500k Switch-Chat Warning**: Never suggest changing main model/`/effort` once warm (`>20k`). Suggest `/compact` around `80k+` (`eco`) or phase handoffs. If context approaches/reaches **`500k` tokens** or the user switches to an **unrelated topic** in a warm chat (`>50k`), place a standalone `> [!CAUTION]` / `> [!WARNING]` box at the very top (separated by `---`, never buried in prose) reminding them to open a new chat + recommended model/`/effort` + a ready-to-copy 5-line handoff summary — **never** auto-create a chat without consent.
+3. **KV Cache, `/compact` & 300k Seamless Handoff**: Never suggest changing main model/`/effort` once warm (`>20k`). Suggest `/compact` around `80k–140k` (`eco`, max 1–2 compacts per chat). At **`>=300k` tokens** (or after 2 `/compact`s, or on an **unrelated topic** at `>50k`), place a standalone `> [!CAUTION]` / `> [!WARNING]` box at the top (separated by `---`) recommending a new chat + model/`/effort` (note that the watchdog hook auto-saves `HANDOFF-latest.md` with 1-click clipboard copy at 300k or via `/token-saver handoff`). When starting from a `[Token Saver 無縫交接包]`, continue seamlessly without repeating finished work.
 4. **Safety Floor**: Always verify logic/config/security/data edits, never guess unread files, never drop requested details.
