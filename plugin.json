@@ -1,7 +1,7 @@
 {
   "name": "token-saver",
   "displayName": "Token Saver",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "logo": "assets/logo.svg",
   "description": "Aggressive eco-default Antigravity token saver & 300k anti-degradation handoff system: >=12k-gated T0-T4 subagent routing, standalone UI waste banner + desktop popup reporting exact wasted tokens, and automatic 300k seamless HANDOFF.md generation with 1-click clipboard copy.",
   "author": {

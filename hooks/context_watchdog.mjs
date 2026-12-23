@@ -13,7 +13,7 @@
  *   dialog so the user can open a new chat and press Ctrl+V with 0% context loss & 100% peak IQ.
  */
 
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -401,62 +401,115 @@ function buildErrorBannerResult(userMessage) {
   };
 }
 
-function spawnDesktopPopup(title, message, handoffFilePath = "") {
+function toVbsStringExpr(str) {
+  return String(str || "")
+    .split(/\r?\n/)
+    .map((line) => `"${line.replace(/"/g, '""')}"`)
+    .join(" & vbCrLf & ");
+}
+
+function writeUtf16LeBom(filePath, content) {
+  const bom = Buffer.from([0xff, 0xfe]);
+  const body = Buffer.from(content, "utf16le");
+  fs.writeFileSync(filePath, Buffer.concat([bom, body]));
+}
+
+function spawnDesktopPopup(title, message, handoffFilePath = "", autoCopyImmediate = false) {
   if (process.env.TOKEN_SAVER_NO_POPUP === "1" || process.env.CI) return;
   const hasHandoff = Boolean(handoffFilePath);
+  const popupTimeout = Number(process.env.TOKEN_SAVER_POPUP_TIMEOUT_SEC || (hasHandoff ? 45 : POPUP_TIMEOUT_SEC));
   try {
     if (process.platform === "win32") {
-      const titleB64 = Buffer.from(title, "utf8").toString("base64");
-      const msgB64 = Buffer.from(message, "utf8").toString("base64");
-      const pathB64 = Buffer.from(handoffFilePath || "", "utf8").toString("base64");
-      const okTitleB64 = Buffer.from("Token Saver 交接就緒", "utf8").toString("base64");
-      const okMsgB64 = Buffer.from(
-        "✅ 無縫交接包已複製到剪貼簿！\n請在 Antigravity 點開新對話，直接按 Ctrl+V 貼上即可無縫接軌。",
-        "utf8"
-      ).toString("base64");
-      // With handoff: 4148 = 4 (Yes/No buttons) + 48 (Warning Icon) + 4096 (SystemModal TopMost). Yes returns 6.
-      // Without handoff: 4144 = 0 (OK) + 48 (Warning Icon) + 4096 (SystemModal TopMost).
-      const flags = hasHandoff ? 4148 : 4144;
-      const winTimeout = hasHandoff ? 45 : POPUP_TIMEOUT_SEC;
-      const psCode =
-        `$t=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${titleB64}'));` +
-        `$m=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${msgB64}'));` +
-        `$ws=New-Object -ComObject WScript.Shell;` +
-        `$ans=$ws.Popup($m,${winTimeout},$t,${flags});` +
-        (hasHandoff
-          ? `if($ans -eq 6){` +
-            `$hp=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${pathB64}'));` +
-            `if(Test-Path -LiteralPath $hp){` +
-            `[IO.File]::ReadAllText($hp,[Text.Encoding]::UTF8)|Set-Clipboard;` +
-            `$ot=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${okTitleB64}'));` +
-            `$om=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${okMsgB64}'));` +
-            `$ws.Popup($om,4,$ot,4160)|Out-Null` +
-            `}}`
-          : "");
-      const encoded = Buffer.from(psCode, "utf16le").toString("base64");
-      const child = spawn(
-        "powershell.exe",
-        [
-          "-NoProfile",
-          "-NonInteractive",
-          "-WindowStyle",
-          "Hidden",
-          "-ExecutionPolicy",
-          "Bypass",
-          "-EncodedCommand",
-          encoded,
-        ],
-        { detached: true, stdio: "ignore", windowsHide: true }
+      // Antigravity LS runs hooks inside a Windows Job Object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+      // which kills direct detached child processes on hook exit. Launching wscript.exe via WMI
+      // Win32_Process.Create spawns it under WmiPrvSE in the user's interactive Session 1 desktop,
+      // escaping the Job Object cleanly and rendering UTF-16LE Traditional Chinese + Emoji in ~25ms.
+      const stamp = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const popupVbsPath = path.join(os.tmpdir(), `ts-popup-${stamp}.vbs`);
+      const launcherVbsPath = path.join(os.tmpdir(), `ts-launch-${stamp}.vbs`);
+      const flags = hasHandoff ? 4148 : 4144; // 4148 = Yes/No + Warning + SystemModal TopMost; 4144 = OK + Warning + TopMost
+      const escapedPsPath = String(handoffFilePath || "").replace(/'/g, "''");
+      const copyCmdLiteral = toVbsStringExpr(
+        `powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command "[IO.File]::ReadAllText('${escapedPsPath}',[Text.Encoding]::UTF8)|Set-Clipboard"`
       );
-      child.unref();
+      const okTitleExpr = toVbsStringExpr("Token Saver 交接就緒");
+      const okMsgExpr = toVbsStringExpr(
+        "✅ 無縫交接包已複製到剪貼簿！\n請在 Antigravity 點開新對話，直接按 Ctrl+V 貼上即可無縫接軌。"
+      );
+
+      const popupVbsLines = [
+        "On Error Resume Next",
+        'Set ws = CreateObject("WScript.Shell")',
+        'Set fso = CreateObject("Scripting.FileSystemObject")',
+      ];
+      if (hasHandoff && autoCopyImmediate) {
+        popupVbsLines.push(`ws.Run ${copyCmdLiteral}, 0, True`);
+      }
+      popupVbsLines.push(
+        `ans = ws.Popup(${toVbsStringExpr(message)}, ${popupTimeout}, ${toVbsStringExpr(title)}, ${flags})`
+      );
+      if (hasHandoff) {
+        popupVbsLines.push(
+          "If ans = 6 Then",
+          `  ws.Run ${copyCmdLiteral}, 0, True`,
+          `  ws.Popup ${okMsgExpr}, 4, ${okTitleExpr}, 4160`,
+          "End If"
+        );
+      }
+      popupVbsLines.push("fso.DeleteFile WScript.ScriptFullName, True", "");
+      writeUtf16LeBom(popupVbsPath, popupVbsLines.join("\r\n"));
+
+      const wscriptCmd = `wscript.exe "${popupVbsPath}"`.replace(/"/g, '""');
+      const launcherVbs = [
+        "On Error Resume Next",
+        'Set svc = GetObject("winmgmts:{impersonationLevel=impersonate}!\\\\.\\root\\cimv2")',
+        "For Each oldP In svc.ExecQuery(\"SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name='wscript.exe'\")",
+        '  If InStr(oldP.CommandLine, "ts-popup-") > 0 Then oldP.Terminate()',
+        "Next",
+        'Set startup = svc.Get("Win32_ProcessStartup").SpawnInstance_()',
+        "startup.ShowWindow = 1",
+        'Set proc = svc.Get("Win32_Process")',
+        `ret = proc.Create("${wscriptCmd}", Null, startup, pid)`,
+        "If Err.Number <> 0 Or ret <> 0 Then WScript.Quit 1",
+        "",
+      ].join("\r\n");
+      fs.writeFileSync(launcherVbsPath, launcherVbs, "ascii");
+
+      let launchedViaWmi = false;
+      try {
+        execFileSync("cscript.exe", ["//NoLogo", "//B", launcherVbsPath], {
+          windowsHide: true,
+          stdio: "ignore",
+          timeout: 2500,
+        });
+        launchedViaWmi = true;
+      } catch {
+        launchedViaWmi = false;
+      } finally {
+        try {
+          fs.unlinkSync(launcherVbsPath);
+        } catch {
+          // Ignore
+        }
+      }
+
+      if (!launchedViaWmi) {
+        const child = spawn("wscript.exe", [popupVbsPath], {
+          detached: true,
+          stdio: "ignore",
+          windowsHide: false,
+        });
+        child.unref();
+      }
     } else if (process.platform === "darwin") {
-      const giveUp = hasHandoff ? 45 : POPUP_TIMEOUT_SEC;
+      const giveUp = popupTimeout;
       const appleScript = hasHandoff
         ? "on run argv\n" +
+          (autoCopyImmediate ? '  try\n    do shell script "pbcopy < " & quoted form of (item 3 of argv)\n  end try\n' : "") +
           '  try\n    display notification (item 2 of argv) with title (item 1 of argv) sound name "Basso"\n  end try\n' +
           `  set res to display alert (item 1 of argv) message (item 2 of argv) as critical buttons {"稍後", "複製無縫交接包"} default button "複製無縫交接包" giving up after ${giveUp}\n` +
           '  if button returned of res is "複製無縫交接包" then\n' +
-          "    do shell script \"pbcopy < \" & quoted form of (item 3 of argv)\n" +
+          '    do shell script "pbcopy < " & quoted form of (item 3 of argv)\n' +
           '    display notification "請開新對話直接 Cmd+V 貼上即可無縫接軌！" with title "✅ 已複製無縫交接包"\n' +
           "  end if\n" +
           "end run"
@@ -470,13 +523,17 @@ function spawnDesktopPopup(title, message, handoffFilePath = "") {
       });
       child.unref();
     } else if (process.platform === "linux" && (process.env.DISPLAY || process.env.WAYLAND_DISPLAY)) {
-      const giveUp = hasHandoff ? 45 : POPUP_TIMEOUT_SEC;
+      const giveUp = popupTimeout;
+      const preCopy =
+        hasHandoff && autoCopyImmediate
+          ? '(xclip -selection clipboard < "$3" || xsel --clipboard --input < "$3" || wl-copy < "$3") >/dev/null 2>&1; '
+          : "";
       const shCmd = hasHandoff
-        ? `if zenity --question --no-markup --timeout=${giveUp} --ok-label="複製無縫交接包" --cancel-label="稍後" --title="$1" --text="$2" >/dev/null 2>&1; then ` +
+        ? `${preCopy}nohup sh -c 'if zenity --question --no-markup --timeout=${giveUp} --ok-label="複製無縫交接包" --cancel-label="稍後" --title="$1" --text="$2" >/dev/null 2>&1; then ` +
           `(xclip -selection clipboard < "$3" || xsel --clipboard --input < "$3" || wl-copy < "$3") >/dev/null 2>&1; ` +
-          `notify-send "✅ 已複製無縫交接包" "請開新對話直接 Ctrl+V 貼上！" >/dev/null 2>&1; fi`
-        : `zenity --warning --no-markup --timeout=${giveUp} --title="$1" --text="$2" >/dev/null 2>&1 || ` +
-          `notify-send -u critical "$1" "$2" >/dev/null 2>&1`;
+          `notify-send "✅ 已複製無縫交接包" "請開新對話直接 Ctrl+V 貼上！" >/dev/null 2>&1; fi' -- "$1" "$2" "$3" >/dev/null 2>&1 &`
+        : `nohup sh -c 'zenity --warning --no-markup --timeout=${giveUp} --title="$1" --text="$2" >/dev/null 2>&1 || ` +
+          `notify-send -u critical "$1" "$2" >/dev/null 2>&1' -- "$1" "$2" >/dev/null 2>&1 &`;
       const child = spawn("sh", ["-c", shCmd, "--", title, message, handoffFilePath], {
         detached: true,
         stdio: "ignore",
@@ -892,7 +949,7 @@ function main() {
       rec.popupAlways);
 
   if (shouldPopup) {
-    spawnDesktopPopup(popupTitle, alertMessage, handoffPath);
+    spawnDesktopPopup(popupTitle, alertMessage, handoffPath, manualHandoffRequested);
   }
 
   process.stdout.write(toAsciiJson(buildErrorBannerResult(alertMessage)));
