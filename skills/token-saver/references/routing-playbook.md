@@ -25,8 +25,8 @@
 | **動態工作流路由** | **可全自動** | 5+ 檔案批次審查／修改、多階段管線 | `run_workflow` 內設 `agent(..., model="flash_lite" \| "flash", schema=...)` |
 | **獨立新對話建立** | **可全自動** | 獨立背景任務、定時巡檢 | `ConversationService/CreateConversation` 指定 `"model": "flash_lite" \| "flash" \| "pro"` |
 | **外部子代理（可選）** | **需使用者已安裝並開啟** | 若已安裝外部子代理（例如 DSH）並手動啟用開關 | 依工具契約指定精簡回傳格式 |
-| **主會話模型 / Orchestrator** | 僅使用者於 UI / CLI 設定 | 開新會話前選定主模型，或開啟內建 Orchestrator（高階規劃 + 快速執行） | Desktop 左側 Settings / 底欄模型選擇器 |
-| **主會話推理強度 `/effort`** | 僅使用者於 CLI / UI 調整 | 開新會話前設定 `low` / `medium` / `high` / `xhigh` / `max` | Antigravity CLI 輸入 `/effort`；Desktop 於模型選單選擇對應強度檔位 |
+| **主會話模型（左下角選單）** | 僅使用者於 UI / CLI 設定 | 開新對話前依任務難度選：`Gemini Hydrogen`（最省輕快）→ `Gemini Helium`（均衡）→ `Gemini Carbon` / `Orchestrator`（跨檔工程）→ `Gemini Neon` / `Claude Opus 5.5`（核心架構；或用 `Claude Sonnet 5.5` 分攤獨立額度池） | Desktop 左下角模型選單 |
+| **主會話推理強度** | 僅使用者於 UI / CLI 調整 | 開新對話前選：`Low` / `Medium` / `High` / `Extra High`（注意：`Gemini Carbon` 與 `Claude Sonnet/Opus 5.5` 最高為 `High`） | Desktop 模型選單子項目；CLI `--effort` |
 
 > **關鍵警告**：在 Antigravity Desktop 上，一旦對話已有溫熱上下文，**中途切換主會話模型或思考強度會導致 Prompt KV Cache 失效**。正確做法是「開新對話前用建議檔位；進對話後靠子代理自動分流」。
 

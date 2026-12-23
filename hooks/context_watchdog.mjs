@@ -268,13 +268,13 @@ function buildFallbackPromptText({ convId, cwd, workspacePaths, latestContext, a
   const files = touchedFiles.slice(-10).join("、") || "（無檔案寫入紀錄）";
   const modelAdvice =
     touchedFiles.length >= 4
-      ? "Gemini Pro（或 Orchestrator） · 強度 High (/effort high) — 適合跨檔案修改與驗證（若僅剩簡單收尾／測試可降為 Flash · Medium）"
+      ? "Gemini Carbon · High（或 Orchestrator；若 Gemini 額度吃緊可選 Claude Sonnet 5.5 · High；若僅剩簡單收尾可降為 Gemini Hydrogen · Medium）"
       : touchedFiles.length >= 1
-        ? "Gemini Flash · 強度 Medium (/effort medium) — 適合單模組開發與微調（遇複雜架構再選 Pro · High）"
-        : "Gemini Flash · 強度 Low (/effort low) — 適合純討論、文書整理或輕量問答";
+        ? "Gemini Hydrogen · Medium 或 Gemini Helium · Medium（適合常規單模組開發與測試；遇複雜跨檔除錯再選 Gemini Carbon · High）"
+        : "Gemini Hydrogen · Low（適合收尾確認、寫文件、整理或輕量問答，最省額度）";
 
   return [
-    `🎯 開新對話建議先選：${modelAdvice}`,
+    `🎯 開新對話左下角選單建議先選：${modelAdvice}`,
     "",
     `[Token Saver 無縫交接 Prompt — 接續原對話 ${convId.slice(0, 8)}（原上下文 ${fmtNum(latestContext)} tokens）]`,
     `1. 工作區：${ws}`,
@@ -470,10 +470,15 @@ function handlePreInvocation({ payload, stateFile, state, rec, convId, manualHan
 
   const instruction = [
     `[Token Saver 50萬無縫交接指令] ${reasonHeader}`,
-    "請在回覆最底部加上分隔線與標題「### 🛑 無縫交接 Prompt（開新對話先選好下方建議模型 → 點右上角 Copy 貼上）」，依序輸出：",
-    "A) 先在程式碼區塊上方醒目寫出一行「🎯 **新對話建議模型與強度**：`<建議主模型>` · 強度 `<Low|Medium|High|XHigh>`（`/effort <low|medium|high|xhigh>`）— <一句話依『剩餘待辦難度』說明理由，切勿無腦推最高階以免浪費額度：收尾/文書/格式化推 Flash·Low；常規單模組功能/測試推 Flash·Medium；跨模組重構/除錯推 Pro 或 Orchestrator·High；核心架構/併發/資安才推 Pro 或 Opus·XHigh>」。",
+    "請在回覆最底部加上分隔線與標題「### 🛑 無縫交接 Prompt（開新對話先於左下角選好建議模型與強度 → 點右上角 Copy 貼上）」，依序輸出：",
+    "A) 先在程式碼區塊上方醒目寫出一行「🎯 **新對話建議模型與強度（左下角選單）**：`<模型名稱> (<強度>)` — <一句話依『剩餘待辦難度』說明理由>」。",
+    "   ⚠️ 必須嚴格使用 Antigravity 介面選單真實存在的模型與強度組合（禁止寫出選單沒有的 Gemini Flash / Gemini Pro 或不存在的強度）：",
+    "   - 收尾確認／寫文件／格式化／簡單問答 → `Gemini Hydrogen (Low)` 或 `Gemini Helium (Low)`（最省額度）",
+    "   - 常規功能開發／UI 微調／單模組改碼／補測試 → `Gemini Hydrogen (Medium)` 或 `Gemini Helium (Medium)`（若想省 Gemini 額度可備註 `Claude Sonnet 5.5 (Medium)`）",
+    "   - 跨檔案重構／複雜除錯／多模組串接 → `Gemini Carbon (High)` 或 `Orchestrator`（備選 `Claude Sonnet 5.5 (High)`；注意 Carbon 與 Claude 最高為 High，無 Extra High）",
+    "   - 核心架構設計／高併發／資安攻防 → 才推薦 `Gemini Neon (High / Extra High)` 或 `Claude Opus 5.5 (High)`",
     "B) 接著輸出一個獨立的 ```markdown 程式碼區塊（方便使用者一鍵點擊右上角 Copy 按鈕複製），內容精煉包含：",
-    "1. `[Token Saver 無縫交接包]` 標題、工作區／專案路徑，以及該新對話建議模型／強度",
+    "1. `[Token Saver 無縫交接包]` 標題、工作區／專案路徑，以及上述新對話左下角建議模型與強度",
     "2. 任務總目標與目前已完成進度",
     "3. 已新增／修改的關鍵檔案清單",
     "4. 關鍵架構決策、限制條件與已避開的坑（請新對話勿重複已完成工作）",

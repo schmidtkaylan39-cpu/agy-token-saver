@@ -4,7 +4,7 @@
 
 針對「提醒混在 AI 內文裡根本沒注意到」與「長對話破 50萬 Token 換窗交接麻煩」兩大痛點，v1.7 全部在 **Antigravity 對話介面內原生完成（不彈任何干擾或易被系統攔截的外部桌面視窗）**：
 - **獨立紅框浪費警告卡（0 模型 Token）**：忘記按 `/compact`、中途亂切模型破快取或關掉省流時，直接在回覆下方獨立紅框顯示**「🚨 你現在沒有使用省流系統做法！此次對話浪費了 XX,XXX tokens」**（絕不跟 AI 回覆內文混在一起）。
-- **滿 50萬（500,000）Tokens 直接在對話內產出「新對話建議模型＆強度 ＋ 一鍵複製交接 Prompt」**：上下文到達 **50萬 tokens**（或隨時輸入 `/token-saver handoff`）時，AI 會先根據**「剩餘任務難度」精準推薦新對話該選哪顆模型與思考強度**（例如架構已完成只剩收尾測試，就主動建議新對話降為 `Flash · Medium/Low`，避免繼續燒昂貴旗艦額度），並附上獨立 ```` ```markdown ```` **無縫交接 Prompt 區塊**——先選好建議模型 → 點右上角 **Copy** 貼上，**2 秒無縫接軌又省配額**！
+- **滿 50萬（500,000）Tokens 直接在對話內產出「左下角選單建議模型＆強度 ＋ 一鍵複製交接 Prompt」**：上下文到達 **50萬 tokens**（或隨時輸入 `/token-saver handoff`）時，AI 會直接對應 **Antigravity 左下角選單真實模型與強度**推薦最省配額的檔位（例如收尾推 `Gemini Hydrogen (Low)`、常規開發推 `Gemini Hydrogen / Helium (Medium)`、跨檔重構推 `Gemini Carbon (High)` 或 `Orchestrator`、核心架構才推 `Gemini Neon (Extra High)` 或 `Claude Opus 5.5 (High)`），並附上獨立 ```` ```markdown ```` **無縫交接 Prompt 區塊**——先在左下角選好模型 → 點右上角 **Copy** 貼上，**2 秒無縫接軌又省配額**！
 
 ---
 
@@ -24,7 +24,7 @@ Agent 對話帳單中，回覆文字只佔 **5–15%**；真正燒掉 **85–95%
 - **對話下方獨立紅框浪費警告卡 ＋ 滿 50萬 Token 對話內直接產出交接 Prompt**：
   - **獨立紅框絕不混進 AI 內文**：透過 `PostInvocation` 原生 `ERROR_MESSAGE` 獨立紅底卡片顯示於回覆下方，模型本身消耗 **0 Token**，無任何外部桌面彈窗。
   - **精算本輪浪費 Token 數**：未按 `/compact` 跨過 `80k / 140k`、中途切主模型造成 KV Cache 歸零、單輪灌入 `+35k` 巨量未快取資料，或輸入 `/token-saver off` 關閉省流時，直接顯示**「🚨 你現在沒有使用省流系統做法！此次對話浪費了：XX,XXX tokens」**。
-  - **🛑 滿 50萬（500,000）Tokens 直接輸出「建議模型／強度 ＋ 可複製交接 Prompt」**：平常 `PreInvocation` 100% 靜默（0 Token）；一旦上下文達 **50萬 tokens**（或隨時輸入 `/token-saver handoff`），直接在當輪回覆底部針對**下一步剩餘工作量**推薦最省額度的主模型與 `/effort` 檔位（`Flash·Low` / `Flash·Medium` / `Pro·High` / `Pro·XHigh`），並輸出獨立 ```` ```markdown ```` **無縫交接 Prompt 區塊**，開新對話先選好建議模型再貼上，雙重省流！
+  - **🛑 滿 50萬（500,000）Tokens 直接輸出「左下角選單建議模型／強度 ＋ 可複製交接 Prompt」**：平常 `PreInvocation` 100% 靜默（0 Token）；一旦上下文達 **50萬 tokens**（或隨時輸入 `/token-saver handoff`），直接針對**下一步剩餘工作量**推薦 Antigravity 左下角選單對應檔位（`Gemini Hydrogen` / `Gemini Helium` / `Gemini Carbon` / `Orchestrator` / `Gemini Neon` / `Claude Sonnet 5.5` / `Claude Opus 5.5` 與對應的 `Low` / `Medium` / `High` / `Extra High`），並輸出獨立 ```` ```markdown ```` **無縫交接 Prompt 區塊**，開新對話先選好建議模型再貼上，雙重省流！
 - **內建實測 Token 體檢工具（`/token-saver audit`）**：零外部依賴 Python 腳本，解析本機主對話 `transcript.jsonl`（預設自動排除背景子代理紀錄，可加 `--include-subagents`），列出溫熱緩存命中率、平均／峰值上下文、切模型重算量、重複讀檔、`inherit` 誤用與大型工具輸出次數等實測數據。
 
 > **關於「自動切換主模型與 `/effort`」的誠實說明**

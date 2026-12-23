@@ -1,7 +1,7 @@
 {
   "name": "token-saver",
   "displayName": "Token Saver",
-  "version": "1.7.1",
+  "version": "1.7.2",
   "logo": "assets/logo.svg",
   "description": "Aggressive eco-default Antigravity token saver: >=12k-gated T0-T4 subagent routing, standalone in-chat red UI waste warning card reporting exact wasted tokens, and automatic 500k (50萬) in-chat copyable Handoff Prompt with right-sized model & effort recommendation.",
   "author": {

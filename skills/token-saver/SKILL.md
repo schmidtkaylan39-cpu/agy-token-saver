@@ -13,14 +13,15 @@ argument-hint: "[eco|auto|balanced|max|handoff|audit|off|mute]"
 > 2. **滿 50萬（500,000）Tokens 直接在對話內產出可複製 Prompt**：上下文達 **50萬 tokens**（或隨時輸入 `/token-saver handoff`）時，直接在回覆底部輸出獨立 ```` ```markdown ```` **無縫交接 Prompt 區塊**——點區塊右上角 **Copy** → 開新對話貼上，2 秒完成無縫接軌！
 
 ## `/token-saver handoff` 與 50萬自動交接執行規範
-當達到 50萬 tokens 或使用者輸入 `/token-saver handoff` 時，依「剩餘下一步任務」的真實難度推薦最省配額的新對話檔位，絕不無腦推薦最高階模型：
-- **A. 先在區塊上方醒目列出「🎯 新對話建議模型與強度」**：
-  - 收尾確認、寫文件、翻譯、格式化 → `Gemini Flash` · 強度 `Low`（`/effort low`）
-  - 一般功能開發、UI 微調、寫測試 → `Gemini Flash` · 強度 `Medium`（`/effort medium`）
-  - 跨檔案重構、複雜 Bug 排查、效能調優 → `Gemini Pro`（或 `Orchestrator`） · 強度 `High`（`/effort high`）
-  - 核心架構設計、高併發、資安、大型資料遷移 → `Gemini Pro / Claude Opus` · 強度 `XHigh`（`/effort xhigh`）
+當達到 50萬 tokens 或使用者輸入 `/token-saver handoff` 時，必須**嚴格使用 Antigravity 左下角模型選單的真實名稱與實際支援的強度檔位**，依「剩餘下一步任務」推薦最省配額的組合（禁止寫出選單上沒有的 `Gemini Flash` / `Gemini Pro` 或不存在的強度檔位）：
+
+- **A. 先在區塊上方醒目列出「🎯 新對話建議模型與強度（左下角選單）」**：
+  - **收尾確認、寫文件、翻譯、格式化、簡單問答** → **`Gemini Hydrogen (Low)`** 或 **`Gemini Helium (Low)`**（最輕快、消耗 Gemini 配額最少）
+  - **常規功能開發、UI 微調、單模組改碼、補測試** → **`Gemini Hydrogen (Medium)`** 或 **`Gemini Helium (Medium)`**（若 Gemini 5 小時配額吃緊，可改選獨立配額池的 **`Claude Sonnet 5.5 (Medium)`**）
+  - **跨檔案重構、複雜除錯、多模組串接、效能調優** → **`Gemini Carbon (High)`** 或 **`Orchestrator`**（若想分攤 Gemini 配額可選 **`Claude Sonnet 5.5 (High)`**；注意 Carbon 與 Claude 最高為 `High`，無 `Extra High`）
+  - **核心架構設計、高併發、資安審查、極難疑難雜症** → 才推薦 **`Gemini Neon (High / Extra High)`** 或 **`Claude Opus 5.5 (High)`**
 - **B. 接著輸出獨立的 ```` ```markdown ```` 程式碼區塊**（方便點擊右上角 **Copy** 一鍵複製貼到新對話），內容包含：
-  1. `[Token Saver 無縫交接包]` 標題、工作區／專案路徑與新對話建議模型／強度
+  1. `[Token Saver 無縫交接包]` 標題、工作區／專案路徑與上述左下角選單建議模型／強度
   2. 任務總目標與目前已完成進度
   3. 已新增／修改的關鍵檔案清單
   4. 關鍵架構決策、限制條件與已避開的坑（請新對話勿重複已完成工作）

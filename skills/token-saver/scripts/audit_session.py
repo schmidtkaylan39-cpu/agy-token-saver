@@ -15,8 +15,8 @@ from pathlib import Path
 from typing import Any
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
-HEAVY_MODEL_HINTS = ("pro", "neon", "xhigh", "max", "opus", "ultra", "high")
-LIGHT_MODEL_HINTS = ("flash-lite", "flash_lite", "lite", "mini", "haiku")
+HEAVY_MODEL_HINTS = ("neon", "carbon-high", "opus", "orchestrator", "xhigh", "pro", "ultra")
+LIGHT_MODEL_HINTS = ("hydrogen", "helium-low", "helium-medium", "flash-lite", "flash_lite", "lite", "mini", "haiku")
 
 
 def configure_stdio() -> None:
