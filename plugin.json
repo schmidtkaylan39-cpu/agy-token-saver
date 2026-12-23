@@ -1,9 +1,9 @@
 {
   "name": "token-saver",
   "displayName": "Token Saver",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "logo": "assets/logo.svg",
-  "description": "Auto-save 50%+ Antigravity tokens from Turn 1 without hurting conversation quality: tiered T0-T4 subagent model routing (flash_lite/flash/pro), parallel batching, context firewall, KV cache hygiene, and local transcript token audit.",
+  "description": "Auto-save 50%+ Antigravity tokens from Turn 1 without hurting conversation quality: tiered T0-T4 subagent model routing (flash_lite/flash/pro), zero-token PreInvocation context & KV cache watchdog hook, parallel batching, context firewall, and transcript token audit.",
   "author": {
     "name": "schmidtkaylan39-cpu",
     "url": "https://github.com/schmidtkaylan39-cpu"

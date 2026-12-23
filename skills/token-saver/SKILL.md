@@ -26,7 +26,7 @@ argument-hint: "[auto|eco|balanced|max|audit|off]"
 | `/token-saver balanced` | 僅將多檔探索、讀圖、長日誌與批次作業派給輕量模型，常規改碼由主模型直接完成。 |
 | `/token-saver max` | 高難度鎖定：保留最高推理嚴謹度（T3/T4），僅執行並行批次與 KV Cache 防護。 |
 | `/token-saver audit` | 執行 [audit_session.py](./scripts/audit_session.py) 分析本機對話紀錄的實際 Token 浪費點與緩存命中率。 |
-| `/token-saver off` | 僅於**本會話**停用省流規則（若要全域關閉請至 [Token Saver](customization://token-saver) 停用外掛）。 |
+| `/token-saver off` | 僅於**本會話**停用省流規則並靜音水位提醒 Hook（若要全域關閉請至 [Token Saver](customization://token-saver) 停用外掛）。 |
 
 ## 平台邊界說明
 - **會話內自動切換**：透過 `invoke_subagent(Model="flash_lite" | "flash" | "pro")`、`run_workflow(model=...)` 與 `ConversationService/CreateConversation(model=...)` 全自動分流。
