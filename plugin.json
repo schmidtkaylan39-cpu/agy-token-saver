@@ -1,7 +1,7 @@
 {
   "name": "token-saver",
   "displayName": "Token Saver",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "logo": "assets/logo.svg",
   "description": "Auto-save 50%+ Antigravity tokens from Turn 1 without hurting conversation quality: tiered T0-T4 subagent model routing (flash_lite/flash/pro), parallel batching, context firewall, KV cache hygiene, and local transcript token audit.",
   "author": {
