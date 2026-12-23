@@ -196,11 +196,17 @@ def audit_transcript(path: Path) -> dict[str, Any]:
         for k, v in read_signatures.items()
         if v > 1
     }
+    duplicate_read_count = sum(v - 1 for v in read_signatures.values() if v > 1)
     total_prompt_tokens = total_uncached_input + total_cache_read
+    avg_context_tokens = round(total_prompt_tokens / turns) if turns > 0 else 0
+    total_tokens = total_prompt_tokens + total_output
+    output_share_pct = (total_output / total_tokens * 100.0) if total_tokens > 0 else 0.0
+    cache_bust_switches = [sw for sw in model_switches if sw["cache_read_tokens"] == 0]
+    cache_bust_uncached_tokens = sum(sw["uncached_input_tokens"] for sw in cache_bust_switches)
     warm_cache_hit_pct = (warm_cache_read / warm_total_prompt * 100.0) if warm_total_prompt > 0 else 0.0
     avg_tools_per_turn = (total_tool_calls / tool_turns) if tool_turns > 0 else 0.0
 
-    # Estimate avoidable token share (conservative heuristic capped at 75%)
+    # Rough heuristic direction indicator (NOT a measured benchmark; capped at 75%)
     est_saving_pct = 0
     issues: list[str] = []
     if model_switches:
@@ -255,19 +261,26 @@ def audit_transcript(path: Path) -> dict[str, Any]:
         "total_cache_read_tokens": total_cache_read,
         "uncached_input_tokens": total_uncached_input,
         "total_output_tokens": total_output,
+        "avg_context_tokens": avg_context_tokens,
         "peak_context_tokens": peak_context,
+        "output_share_pct": round(output_share_pct, 1),
         "warm_cache_hit_pct": round(warm_cache_hit_pct, 1),
         "avg_tools_per_tool_turn": round(avg_tools_per_turn, 2),
         "single_tool_turns": single_tool_turns,
         "tool_turns": tool_turns,
         "model_switches": model_switches,
+        "cache_bust_switches_count": len(cache_bust_switches),
+        "cache_bust_uncached_tokens": cache_bust_uncached_tokens,
         "duplicate_reads": dup_reads,
+        "duplicate_read_count": duplicate_read_count,
         "image_reads_count": len(image_reads),
         "heavy_tool_outputs": heavy_tool_outputs,
+        "overprovisioned_turns": overprovisioned_turns,
         "subagent_models": dict(subagent_models),
         "workflow_calls": workflow_calls,
         "dsh_calls": dsh_calls,
         "estimated_saving_pct": est_saving_pct,
+        "estimated_saving_note": "heuristic_rough_estimate_not_measured",
         "recommendations": issues,
     }
 
@@ -290,10 +303,15 @@ def format_report(reports: list[dict[str, Any]]) -> str:
             f"[{idx}] 會話 {r['conversation_id'][:12]} | 模型: {' -> '.join(r['models'])}"
         )
         lines.append(
-            f"    輪次: {r['planner_turns']} (用戶 {r['user_turns']}) | "
-            f"峰值上下文: {r['peak_context_tokens']:,} | "
+            f"    實測輪次: {r['planner_turns']} (用戶 {r['user_turns']}) | "
+            f"平均/峰值上下文: {r['avg_context_tokens']:,} / {r['peak_context_tokens']:,} | "
             f"溫熱緩存命中: {r['warm_cache_hit_pct']}% | "
-            f"未緩存輸入: {r['uncached_input_tokens']:,} | 輸出: {r['total_output_tokens']:,}"
+            f"未緩存輸入: {r['uncached_input_tokens']:,} | 輸出: {r['total_output_tokens']:,} ({r['output_share_pct']}%)"
+        )
+        lines.append(
+            f"    實測明細: 切模型歸零重算 {r['cache_bust_uncached_tokens']:,} tokens ({r['cache_bust_switches_count']} 次) | "
+            f"重複讀檔 {r['duplicate_read_count']} 次 | 大型工具輸出 {r['heavy_tool_outputs']} 次 | "
+            f"主會話讀圖 {r['image_reads_count']} 次 | 高階輕量輪 {r['overprovisioned_turns']} 輪"
         )
         offload_parts = []
         if r["subagent_models"]:
@@ -305,7 +323,7 @@ def format_report(reports: list[dict[str, Any]]) -> str:
         offload_str = ", ".join(offload_parts) if offload_parts else "無（全跑主模型）"
         lines.append(
             f"    並行效率: {r['avg_tools_per_tool_turn']} 工具/輪（單工具輪 {r['single_tool_turns']}/{r['tool_turns']}）| "
-            f"分流: {offload_str} | 預估可省: ~{r['estimated_saving_pct']}%"
+            f"分流: {offload_str} | 粗估優化空間: ~{r['estimated_saving_pct']}%（啟發式粗估，非實測值）"
         )
         for rec in r["recommendations"][:3]:
             lines.append(f"    - {rec}")

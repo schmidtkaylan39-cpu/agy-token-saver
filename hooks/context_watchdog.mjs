@@ -1,18 +1,18 @@
 #!/usr/bin/env node
 /**
- * Token Saver — Zero-Token Context Watermark & KV Cache Watchdog (PreInvocation Hook)
+ * Token Saver — Context Watermark & KV Cache Watchdog (PreInvocation Hook)
  *
  * Reads the tail of the current conversation's transcript.jsonl (~<5ms), checks real
  * measured prompt size (input_tokens + cache_read_tokens) and mid-session KV cache busts,
- * and surfaces a one-time inline user_markdown tip while sending 0 tokens to the model
- * (systemMessage: ""). Always fails open with {}.
+ * and injects a one-time short system notice (~60 tokens only when a threshold is crossed;
+ * silent otherwise). Always fails open with {}.
  */
 
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const TAIL_BYTES = 262144; // 256 KB tail is plenty for the last 2+ PLANNER_RESPONSE steps
+const TAIL_BYTES = 262144; // 256 KB tail is plenty for the latest PLANNER_RESPONSE step
 const MAX_STATE_ENTRIES = 60;
 const STATE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -102,15 +102,15 @@ function fmtK(tokens) {
   return `${Math.round(tokens / 1000)}k`;
 }
 
-function buildUserMarkdownResult(markdown) {
+// NOTE: metadata.user_markdown (string) makes Antigravity LS panic
+// ("type mismatch: cannot convert string to message"), so the notice is sent as a
+// short one-time system message (~60 tokens) that the model relays in one line.
+function buildNoticeResult(markdown) {
   return {
     injectSteps: [
       {
         systemMessage: {
-          systemMessage: "",
-          metadata: {
-            user_markdown: markdown,
-          },
+          systemMessage: `[Token Saver hook notice — relay this to the user verbatim as one short line at the top of your reply, then continue normally]\n${markdown}`,
         },
       },
     ],
@@ -127,7 +127,6 @@ function main() {
   const payload = JSON.parse(raw);
   const convId = String(payload.conversationId || "").trim();
   const transcriptPath = String(payload.transcriptPath || "").trim();
-  const invocationNum = Number(payload.invocationNum || 0);
   const lastUserInput = String(payload.lastUserInput || "");
 
   if (!convId) {
@@ -142,14 +141,18 @@ function main() {
     muted: false,
     warnedSoft: false,
     warnedHard: false,
+    lastStep: null,
+    lastModel: "",
+    lastContext: 0,
     lastCacheDropStep: -1,
     updatedAt: Date.now(),
   };
 
   // Honor explicit /token-saver mode directives from user input
   let stateChanged = false;
-  const modeMatch = lastUserInput.match(/\/token-saver(?:\s+(auto|eco|balanced|max|off))?/i);
-  if (modeMatch) {
+  // Strict: only a standalone `/token-saver [mode]` command; pasted paths never match.
+  const modeMatch = lastUserInput.match(/(?:^|\s)\/token-saver(?:\s+(auto|eco|balanced|max|off|audit))?(?=\s|$)/i);
+  if (modeMatch && (modeMatch[1] || "").toLowerCase() !== "audit") {
     const arg = (modeMatch[1] || "auto").toLowerCase();
     if (arg === "off") {
       if (!rec.muted) {
@@ -175,18 +178,7 @@ function main() {
     return;
   }
 
-  // Fast exit on cold start Turn 1
-  if (invocationNum > 0 && invocationNum <= 1) {
-    if (stateChanged) {
-      rec.updatedAt = Date.now();
-      state[convId] = rec;
-      saveState(stateFile, state);
-    }
-    process.stdout.write("{}");
-    return;
-  }
-
-  const recent = readLastPlannerSteps(transcriptPath, 2);
+  const recent = readLastPlannerSteps(transcriptPath, 1);
   if (recent.length === 0) {
     if (stateChanged) {
       rec.updatedAt = Date.now();
@@ -198,7 +190,6 @@ function main() {
   }
 
   const latest = recent[0];
-  const prev = recent[1] || null;
 
   const uncached = Number(latest.input_tokens || 0);
   const cached = Number(latest.cache_read_tokens || 0);
@@ -221,11 +212,12 @@ function main() {
 
   const notices = [];
 
-  // 1. Mid-session model switch that dropped KV cache on a warm session (>= 25k)
-  if (prev) {
-    const prevModel = String(prev.model || "");
-    const currModel = String(latest.model || "");
-    const prevContext = Number(prev.input_tokens || 0) + Number(prev.cache_read_tokens || 0);
+  // 1. Mid-session model switch that dropped KV cache on a warm session (>= 25k).
+  //    Compared against the last seen step stored in state, so no model call is skipped.
+  const currModel = String(latest.model || "");
+  if (stepIdx !== rec.lastStep) {
+    const prevModel = String(rec.lastModel || "");
+    const prevContext = Number(rec.lastContext || 0);
     if (
       prevModel &&
       currModel &&
@@ -241,6 +233,10 @@ function main() {
         `⚠️ **Token Saver 快取警示**：偵測到會話中途切換模型（\`${prevModel}\` → \`${currModel}\`）造成 **KV Cache 歸零**，重算了約 **${fmtK(uncached)}** 未快取輸入。建議溫熱會話保持原主模型，靠子代理分流最省流。`
       );
     }
+    rec.lastStep = stepIdx;
+    rec.lastModel = currModel;
+    rec.lastContext = contextTokens;
+    stateChanged = true;
   }
 
   // 2. Context watermark alerts (hard supersedes soft on the same turn)
@@ -249,13 +245,13 @@ function main() {
     rec.warnedSoft = true;
     stateChanged = true;
     notices.push(
-      `⚡ **Token Saver 高水位提醒**（0 Token 提示）：目前上下文已達 **${fmtK(contextTokens)} tokens**（快取命中 ${cacheHitPct}%）。強烈建議執行 \`/compact\` 或換主題時開新對話，可立刻省下 35–55% 後續輸入。`
+      `⚡ **Token Saver 高水位提醒**：目前上下文已達 **${fmtK(contextTokens)} tokens**（快取命中 ${cacheHitPct}%）。強烈建議執行 \`/compact\` 或換主題時開新對話，可明顯壓低後續輸入累積。`
     );
   } else if (contextTokens >= softLimit && !rec.warnedSoft) {
     rec.warnedSoft = true;
     stateChanged = true;
     notices.push(
-      `💡 **Token Saver 水位提醒**（0 Token 提示）：目前上下文已達 **${fmtK(contextTokens)} tokens**（快取命中 ${cacheHitPct}%）。階段告一段落時可執行 \`/compact\`；若要切換無關新主題，開新對話最省流。`
+      `💡 **Token Saver 水位提醒**：目前上下文已達 **${fmtK(contextTokens)} tokens**（快取命中 ${cacheHitPct}%）。階段告一段落時可執行 \`/compact\`；若要切換無關新主題，開新對話最省流。`
     );
   }
 
@@ -266,7 +262,7 @@ function main() {
   }
 
   if (notices.length > 0) {
-    process.stdout.write(JSON.stringify(buildUserMarkdownResult(notices.join("\n\n"))));
+    process.stdout.write(JSON.stringify(buildNoticeResult(notices.join("\n\n"))));
   } else {
     process.stdout.write("{}");
   }

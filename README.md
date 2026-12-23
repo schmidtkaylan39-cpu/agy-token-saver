@@ -1,6 +1,6 @@
 # AGY Token Saver（Antigravity 自動省流 ＆ 任務分級路由外掛）
 
-開箱即用的 **Google Antigravity** 外掛：從**每個新對話第 1 輪**自動幫你省下 **50%+ Token 消耗**，同時**完全不影響正常聊天、討論、寫作與程式碼品質**。
+開箱即用的 **Google Antigravity** 外掛：從**每個新對話第 1 輪**自動啟用省流，以**省下約 50% Token 為目標**（實際幅度依任務而異，可用 `/token-saver audit` 量測），同時**完全不影響正常聊天、討論、寫作與程式碼品質**。
 
 ---
 
@@ -17,8 +17,8 @@ Agent 對話帳單中，回覆文字只佔 **5–15%**；真正燒掉 **85–95%
   - `T3`（跨模組重構、疑難除錯）：`flash` 先唯讀定位 → 主模型集中實作與驗證。
   - `T4`（架構、併發、資安、資料遷移）：主模型全權高強度主導，絕不省安全驗證。
 - **並行批次 + 上下文防火牆 + 智慧換窗／壓縮**：合併同輪獨立工具呼叫、大檔先大綱後區間讀、測試日誌只留關鍵錯誤、溫熱會話不亂切主模型以免 KV Cache 歸零；同任務達 120k–150k tokens 提醒 `/compact`，僅在長對話切換無關新主題時溫和建議開新對話並可附 5 行交接摘要（絕不擅自開新窗）。
-- **0 Token 真實水位 ＆ KV Cache 監控 Hook（`PreInvocation`）**：內建零依賴本機腳本讀取真實 `transcript.jsonl`，上下文跨過 **120k / 180k**（`eco` 模式為 **80k / 140k**）或偵測到溫熱會話中途換模型導致 **KV Cache 歸零** 時，僅透過 `user_markdown` 在畫面上顯示一次性精準提示（`systemMessage: ""`，**消耗模型 0 Token、不干擾任何對話**；執行 `/compact` 後自動重置，輸入 `/token-saver off` 同步靜音）。
-- **內建真實 Token 體檢工具（`/token-saver audit`）**：零外部依賴 Python 腳本，直接解析本機 `transcript.jsonl`，精準計算溫熱緩存命中率、峰值上下文、單工具串行浪費與預估可節省比例。
+- **低 Token 真實水位 ＆ KV Cache 監控 Hook（`PreInvocation`）**：內建零依賴本機腳本讀取真實 `transcript.jsonl`，上下文跨過 **120k / 180k**（`eco` 模式為 **80k / 140k**）或偵測到溫熱會話中途換模型導致 **KV Cache 歸零** 時，注入一次性簡短提示（只在跨線那一輪約 60 tokens，平常完全靜默）；執行 `/compact` 後自動重置，輸入 `/token-saver off` 靜音。
+- **內建真實 Token 體檢工具（`/token-saver audit`）**：零外部依賴 Python 腳本，直接解析本機 `transcript.jsonl`，列出溫熱緩存命中率、平均／峰值上下文、切模型重算量、重複讀檔與單工具串行次數等實測數據（並附啟發式粗估參考）。
 
 > **關於「自動切換主模型與 `/effort`」的誠實說明**
 > Antigravity 平台目前不開放代理程式以工具直接改寫「當前主會話」的模型或 `/effort`（僅供使用者於 UI / CLI 手動選擇），且在已有上下文的溫熱會話中途切換主模型會**清空 KV Prompt Cache**、反而更耗 Token。因此本外掛在會話內透過 `invoke_subagent` / `run_workflow` **自動降檔分流**以守住 85–95% 緩存命中率，並僅在多步任務起點提供一行新開會話的模型與 `/effort` 建議。
@@ -75,11 +75,11 @@ agy plugin validate ~/.gemini/config/plugins/token-saver --strict
 ```text
 token-saver/
 ├── plugin.json                                     # Antigravity 外掛清單
-├── hooks.json                                      # 0 Token 上下文水位與快取監控 Hook 設定
+├── hooks.json                                      # 上下文水位與快取監控 Hook 設定
 ├── hooks/
-│   └── context_watchdog.mjs                        # PreInvocation 本地快速監控腳本（<5ms，0 Token）
+│   └── context_watchdog.mjs                        # PreInvocation 本地快速監控腳本（<5ms，跨線才提示）
 ├── rules/
-│   └── AGENTS.md                                   # 27 行極簡常駐規則（每個新對話自動生效）
+│   └── AGENTS.md                                   # 25 行極簡常駐規則（每個新對話自動生效）
 └── skills/
     └── token-saver/
         ├── SKILL.md                                # /token-saver 模式切換與稽核入口
