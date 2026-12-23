@@ -1,5 +1,12 @@
 {
   "token-saver-context-watchdog": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node hooks/context_watchdog.mjs || agy-node hooks/context_watchdog.mjs || echo {}",
+        "timeout": 5
+      }
+    ],
     "PostInvocation": [
       {
         "type": "command",

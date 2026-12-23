@@ -2,9 +2,9 @@
 
 開箱即用的 **Google Antigravity** 外掛：從**每個新對話第 1 輪預設啟用激進省流（`eco` 模式，目標省下 45%–60%+ 總流量／55%–75% 高階配額）**，同時**完全不影響正常聊天、討論、寫作與程式碼品質**。
 
-針對「提醒混在 AI 內文裡根本沒注意到」與「長對話後半段注意力稀釋降智」兩大痛點，v1.6 內建 **`PostInvocation` 獨立紅框警告卡 ＋ 系統桌面最上層跳出視窗 ＋ 30萬 Token 自動無縫交接包**：
-- 忘記按 `/compact`、中途亂切模型破快取或關掉省流時，立刻獨立跳窗告知**「🚨 你現在沒有使用省流系統做法！此次對話浪費了 XX,XXX tokens」**（消耗模型 **0 Token**，絕不混進回覆內文）。
-- 達到 **30萬（300,000）Tokens 防降智紅線**（或同一對話已 `/compact` 滿 2 次再爆高水位、或隨時輸入 `/token-saver handoff`）時，**0 Token 自動提取原對話目標、已改檔案清單與最新進度產出 `HANDOFF-latest.md`**，跳出視窗按一下 **【是(Y)】** 即自動複製到剪貼簿——點開新對話按 `Ctrl+V` 貼上，**3 秒完成 100% 無縫接軌、智商滿血復活**！
+針對「提醒混在 AI 內文裡根本沒注意到」與「長對話破 50萬 Token 換窗交接麻煩」兩大痛點，v1.7 全部在 **Antigravity 對話介面內原生完成（不彈任何干擾或易被系統攔截的外部桌面視窗）**：
+- **獨立紅框浪費警告卡（0 模型 Token）**：忘記按 `/compact`、中途亂切模型破快取或關掉省流時，直接在回覆下方獨立紅框顯示**「🚨 你現在沒有使用省流系統做法！此次對話浪費了 XX,XXX tokens」**（絕不跟 AI 回覆內文混在一起）。
+- **滿 50萬（500,000）Tokens 直接在對話內產出一鍵複製交接 Prompt**：上下文到達 **50萬 tokens**（或隨時輸入 `/token-saver handoff`）時，AI 會在回覆最下方**直接輸出一個獨立的 ```` ```markdown ```` 無縫交接 Prompt 區塊**——點一下區塊右上角 **Copy** → 開新對話 `Ctrl+V` 貼上，**2 秒完成無縫接軌**！
 
 ---
 
@@ -21,10 +21,10 @@ Agent 對話帳單中，回覆文字只佔 **5–15%**；真正燒掉 **85–95%
   - `T2`（`≥3` 檔程式碼庫調研、瀏覽器操作、`≥3` 張批量／OCR 讀圖或 `≥80k` 對話讀圖）：派給 `Model="flash"` 子代理只回純文字結論。
   - `T3`（跨模組重構、疑難除錯）：`flash` 先唯讀定位（`≥12k` 掃描）→ 主模型集中實作與驗證。
   - `T4`（架構、併發、資安、資料遷移）：主模型全權高強度主導，絕不省安全驗證。
-- **獨立紅框警告卡 ＋ 桌面跳窗告知浪費 Token 數 ＋ 30萬 Token 自動無縫交接包（`PostInvocation`，0 模型 Token）**：
-  - **絕不混進 AI 內文**：透過原生 `ERROR_MESSAGE` 獨立紅底卡片顯示於回覆下方，並同步彈出系統置頂警告視窗（支援 Windows / macOS / Linux），模型本身消耗 **0 Token**。
+- **對話下方獨立紅框浪費警告卡 ＋ 滿 50萬 Token 對話內直接產出交接 Prompt**：
+  - **獨立紅框絕不混進 AI 內文**：透過 `PostInvocation` 原生 `ERROR_MESSAGE` 獨立紅底卡片顯示於回覆下方，模型本身消耗 **0 Token**，無任何外部桌面彈窗。
   - **精算本輪浪費 Token 數**：未按 `/compact` 跨過 `80k / 140k`、中途切主模型造成 KV Cache 歸零、單輪灌入 `+35k` 巨量未快取資料，或輸入 `/token-saver off` 關閉省流時，直接顯示**「🚨 你現在沒有使用省流系統做法！此次對話浪費了：XX,XXX tokens」**。
-  - **🛑 30萬（300,000）Tokens 防降智自動無縫交接**：當單輪上下文達 **30萬 tokens**、或已 `/compact` 過 2 次再破 `140k`（防第 3 次有損壓縮失憶）、或累計實質消耗每滿 **30萬 tokens**（亦可隨時手動輸入 `/token-saver handoff`），自動從 `transcript.jsonl` 提煉**「專案目錄 + Artifacts 計畫檔 + 需求演進 + 已修改檔案清單 + 最新進度結論 + 舊紀錄按需索引」**寫入 `HANDOFF-latest.md`。在跳出視窗按 **【是(Y)】** 即自動寫入系統剪貼簿，開新對話 `Ctrl+V` 貼上即可無縫接軌！
+  - **🛑 滿 50萬（500,000）Tokens 直接輸出可複製交接 Prompt**：平常 `PreInvocation` 100% 靜默（0 Token）；一旦上下文達 **50萬 tokens**（或隨時輸入 `/token-saver handoff`），直接在當輪回覆最底部輸出獨立 ```` ```markdown ```` **無縫交接 Prompt 區塊**（若單輪暴衝直接跨過 50萬，下方紅框也會同步附上交接 Prompt），點右上角 **Copy** → 開新對話貼上即可無縫接軌！
 - **內建實測 Token 體檢工具（`/token-saver audit`）**：零外部依賴 Python 腳本，解析本機主對話 `transcript.jsonl`（預設自動排除背景子代理紀錄，可加 `--include-subagents`），列出溫熱緩存命中率、平均／峰值上下文、切模型重算量、重複讀檔、`inherit` 誤用與大型工具輸出次數等實測數據。
 
 > **關於「自動切換主模型與 `/effort`」的誠實說明**
@@ -66,15 +66,13 @@ agy plugin validate ~/.gemini/config/plugins/token-saver --strict
 
 | 指令 | 說明 |
 | :--- | :--- |
-| `/token-saver` 或 `/token-saver eco` | **預設常駐激進省流**：`≥12k` 積極分流輕量模型、`80k / 140k` 提醒 `/compact`、**30萬自動產出無縫交接包** |
-| `/token-saver handoff` | **隨時手動產出無縫交接包**並跳出【是(Y)】一鍵複製到剪貼簿視窗，開新對話 `Ctrl+V` 無縫接軌 |
-| `/token-saver auto` | 標準省流模式（`120k / 180k` 水位線，滿 30萬同樣自動產出無縫交接包） |
+| `/token-saver` 或 `/token-saver eco` | **預設常駐激進省流**：`≥12k` 積極分流輕量模型、`80k / 140k` 紅框提醒 `/compact`、**滿 50萬直接在對話內產出交接 Prompt** |
+| `/token-saver handoff` | **隨時直接在對話內產出無縫交接 Prompt 區塊**（點區塊右上角 Copy → 開新對話貼上） |
+| `/token-saver auto` | 標準省流模式（`120k / 180k` 水位線，滿 50萬同樣自動在對話內產出交接 Prompt） |
 | `/token-saver balanced` | 僅分流多檔探索、讀圖、長日誌與大批次作業 |
 | `/token-saver max` | 鎖定最高推理嚴謹度（T3/T4），維持並行批次、緩存保護與浪費警告 |
-| `/token-saver popup-always` | 超過省流線未按 `/compact` 時，**每一輪**都跳出系統桌面警告視窗 |
-| `/token-saver popup-off` / `popup-on` | 關閉／開啟桌面跳出視窗（仍保留對話下方獨立紅框警告卡） |
-| `/token-saver off` | 於本會話關閉省流（每輪會跳出警告告知「沒有使用省流系統」與本輪浪費 Token 數） |
-| `/token-saver mute` | 於本會話完全靜音紅框與彈窗（適合螢幕分享／簡報） |
+| `/token-saver off` | 於本會話關閉省流（下方紅框會提示「沒有使用省流系統」與本輪浪費 Token 數） |
+| `/token-saver mute` | 於本會話完全靜音紅框與自動交接提示（適合螢幕分享／簡報） |
 | `/token-saver audit` | 執行本機 `transcript.jsonl` 真實 Token 浪費體檢報告 |
 
 若要**全域開關或移除**，直接在 Antigravity 左側 **Skills & Customizations → Plugins → Token Saver** 一鍵切換即可即時生效。
@@ -86,9 +84,9 @@ agy plugin validate ~/.gemini/config/plugins/token-saver --strict
 ```text
 token-saver/
 ├── plugin.json                                     # Antigravity 外掛清單
-├── hooks.json                                      # PostInvocation 獨立紅框與桌面彈窗監控設定
+├── hooks.json                                      # PreInvocation (50萬交接) + PostInvocation (獨立紅框警告)
 ├── hooks/
-│   └── context_watchdog.mjs                        # 浪費精算、30萬自動無縫交接包與一鍵複製跳窗腳本（0 模型 Token）
+│   └── context_watchdog.mjs                        # 浪費精算紅框卡與 50萬對話內自動交接 Prompt 觸發器（無外部彈窗）
 ├── rules/
 │   └── AGENTS.md                                   # 21 行極簡常駐規則（常駐底噪減約 43%、開新窗即生效）
 └── skills/

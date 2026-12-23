@@ -1,33 +1,36 @@
 ---
 name: token-saver
 description: >-
-  激進省 Token 模式切換、30萬防降智無縫交接包（一鍵複製到新對話）、跳窗浪費警告與本機 transcript.jsonl 實測稽核。支援
-  /token-saver [eco|auto|balanced|max|handoff|audit|popup-off|popup-on|popup-always|off|mute]。
-argument-hint: "[eco|auto|balanced|max|handoff|audit|popup-off|popup-on|popup-always|off|mute]"
+  激進省 Token 模式切換、50萬 Token 自動產出對話內一鍵複製無縫交接 Prompt、獨立紅框浪費警告與本機 transcript.jsonl 實測稽核。支援
+  /token-saver [eco|auto|balanced|max|handoff|audit|off|mute]。
+argument-hint: "[eco|auto|balanced|max|handoff|audit|off|mute]"
 ---
 
-# Token Saver 模式切換、30萬無縫交接與會話稽核
+# Token Saver 模式切換、50萬對話內交接 Prompt 與會話稽核
 
-> 基礎 T0–T4 自動分級路由、對話品質保護與省流鐵律已透過 `rules/AGENTS.md` 在**每個新對話預設常駐生效（`eco` 激進省流模式）**；`PostInvocation` Hook 會在違反省流時跳窗顯示浪費 Token 數，並在達 **30萬（300,000）tokens**（或已 `/compact` 2 次再爆高水位、或輸入 `/token-saver handoff`）時，**0 模型 Token 自動產出無縫交接檔 `HANDOFF-latest.md` 並彈出一鍵複製視窗**，開新對話直接 `Ctrl+V` 貼上即可 100% 無縫接軌！
+> 基礎 T0–T4 自動分級路由、對話品質保護與省流鐵律已透過 `rules/AGENTS.md` 在**每個新對話預設常駐生效（`eco` 激進省流模式）**；不彈任何干擾或易被系統攔截的外部桌面視窗，全部直接在 Antigravity 對話內完成：
+> 1. **違反省流獨立紅框警告卡（0 模型 Token）**：超過 `80k / 140k` 未 `/compact`、中途切主模型破快取或關閉省流時，於回覆下方獨立紅框直接顯示「你現在沒有使用省流系統做法！此次對話浪費了 XX,XXX tokens」。
+> 2. **滿 50萬（500,000）Tokens 直接在對話內產出可複製 Prompt**：上下文達 **50萬 tokens**（或隨時輸入 `/token-saver handoff`）時，直接在回覆底部輸出獨立 ```` ```markdown ```` **無縫交接 Prompt 區塊**——點區塊右上角 **Copy** → 開新對話貼上，2 秒完成無縫接軌！
 
 ## `/token-saver handoff` 執行規範
-當使用者輸入 `/token-saver handoff` 時：
-1. 背景 `PostInvocation` Hook 會在本輪結束瞬間自動產生完整 `HANDOFF-latest.md` 並跳出**按【是(Y)】一鍵複製到剪貼簿**的桌面視窗。
-2. 你只需簡潔輸出一段 **5–7 行精煉交接確認摘要**（目前目標、已完成檔案、關鍵注意事項、下一步待辦），並提醒使用者：「待會跳出視窗直接按 **【是(Y)】** 就已複製好完整無縫交接包，開新對話按 `Ctrl+V` 即可無縫接軌！」
+當使用者輸入 `/token-saver handoff` 時，直接輸出一個獨立的 ```` ```markdown ```` 程式碼區塊（方便使用者點擊右上角 **Copy** 一鍵複製貼到新對話），內容包含：
+1. `[Token Saver 無縫交接包]` 標題與工作區／專案路徑
+2. 任務總目標與目前已完成進度
+3. 已新增／修改的關鍵檔案清單
+4. 關鍵架構決策、限制條件與已避開的坑（請新對話勿重複已完成工作）
+5. 下一步明確待辦事項
 
-## 指令與彈窗控制
+## 指令清單
 
 | 指令 | 行為 |
 | :--- | :--- |
-| `/token-saver` / `eco` | **預設常駐激進省流**。`≥12k–15k` 任務積極分流 `flash_lite`/`flash`；`80k / 140k` 提醒 `/compact`（最多 1–2 次）；達 **30萬（300k）tokens** 自動產出無縫交接包並跳出一鍵複製換窗警報。 |
-| `/token-saver handoff` | **隨時手動產出無縫交接包**並跳出【是(Y)】一鍵複製視窗，開新對話 `Ctrl+V` 無縫接軌。 |
-| `/token-saver auto` | 標準省流模式（`120k / 180k` 水位線，滿 30萬同樣自動產出無縫交接包）。 |
+| `/token-saver` / `eco` | **預設常駐激進省流**。`≥12k–15k` 積極分流 `flash_lite`/`flash`；`80k / 140k` 紅框提醒 `/compact`；達 **50萬（500k）tokens** 直接在對話內產出一鍵複製交接 Prompt。 |
+| `/token-saver handoff` | **隨時在對話內直接產出無縫交接 Prompt 區塊**（點右上角 Copy → 開新對話 `Ctrl+V` 無縫接軌）。 |
+| `/token-saver auto` | 標準省流模式（`120k / 180k` 水位線，滿 50萬同樣自動在對話內產出交接 Prompt）。 |
 | `/token-saver balanced` | 僅將多檔探索、批量讀圖、長日誌與大批次作業派給輕量模型。 |
-| `/token-saver max` | 高難度鎖定：保留最高推理嚴謹度（T3/T4），維持並行批次、KV Cache 與 30萬無縫交接。 |
-| `/token-saver popup-always` | 超過省流線未按 `/compact` 時，**每一輪**都強制跳出桌面警告視窗。 |
-| `/token-saver popup-off` / `popup-on` | 關閉／開啟桌面跳出視窗（關閉彈窗時仍保留對話下方的獨立紅框警告卡）。 |
-| `/token-saver off` | 於本會話關閉省流規則（關閉期間每輪會跳出警告告知「你現在沒有使用省流系統，此次浪費了 XXXXX tokens」）。 |
-| `/token-saver mute` | 於本會話完全靜音所有紅框與桌面彈窗（適合投影／錄影簡報）。 |
+| `/token-saver max` | 高難度鎖定：保留最高推理嚴謹度（T3/T4），維持並行批次、KV Cache 與 50萬交接 Prompt。 |
+| `/token-saver off` | 於本會話關閉省流規則（關閉期間下方紅框會提示「沒有使用省流系統」與本輪浪費 Token 數）。 |
+| `/token-saver mute` | 於本會話完全靜音下方紅框與自動交接提示（適合投影／錄影簡報）。 |
 | `/token-saver audit` | 執行 [audit_session.py](./scripts/audit_session.py) 分析本機主對話紀錄的實測 Token 浪費點與緩存命中率。 |
 
 ## 進階資源（按需讀取，平常勿載入）
