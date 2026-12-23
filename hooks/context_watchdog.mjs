@@ -266,8 +266,16 @@ function buildFallbackPromptText({ convId, cwd, workspacePaths, latestContext, a
   const goal = userRequests[0] || "延續上一對話任務";
   const recent = userRequests.slice(-3).join(" → ");
   const files = touchedFiles.slice(-10).join("、") || "（無檔案寫入紀錄）";
+  const modelAdvice =
+    touchedFiles.length >= 4
+      ? "Gemini Pro（或 Orchestrator） · 強度 High (/effort high) — 適合跨檔案修改與驗證（若僅剩簡單收尾／測試可降為 Flash · Medium）"
+      : touchedFiles.length >= 1
+        ? "Gemini Flash · 強度 Medium (/effort medium) — 適合單模組開發與微調（遇複雜架構再選 Pro · High）"
+        : "Gemini Flash · 強度 Low (/effort low) — 適合純討論、文書整理或輕量問答";
 
   return [
+    `🎯 開新對話建議先選：${modelAdvice}`,
+    "",
     `[Token Saver 無縫交接 Prompt — 接續原對話 ${convId.slice(0, 8)}（原上下文 ${fmtNum(latestContext)} tokens）]`,
     `1. 工作區：${ws}`,
     `2. 初始目標：${goal}`,
@@ -276,7 +284,7 @@ function buildFallbackPromptText({ convId, cwd, workspacePaths, latestContext, a
     lastReply ? `5. 上一輪完成狀態：${lastReply}` : null,
     "請直接接手上述脈絡與已完成進度（勿重複已完成工作），協助我繼續下一步：",
   ]
-    .filter(Boolean)
+    .filter((x) => x !== null)
     .join("\n");
 }
 
@@ -462,8 +470,10 @@ function handlePreInvocation({ payload, stateFile, state, rec, convId, manualHan
 
   const instruction = [
     `[Token Saver 50萬無縫交接指令] ${reasonHeader}`,
-    "請在回覆最底部加上分隔線與標題「### 🛑 無縫交接 Prompt（點右上角 Copy → 開新對話貼上即可無縫接軌）」，並輸出一個獨立的 ```markdown 程式碼區塊（方便使用者一鍵點擊右上角 Copy 按鈕複製），內容精煉包含：",
-    "1. `[Token Saver 無縫交接包]` 標題與工作區／專案路徑",
+    "請在回覆最底部加上分隔線與標題「### 🛑 無縫交接 Prompt（開新對話先選好下方建議模型 → 點右上角 Copy 貼上）」，依序輸出：",
+    "A) 先在程式碼區塊上方醒目寫出一行「🎯 **新對話建議模型與強度**：`<建議主模型>` · 強度 `<Low|Medium|High|XHigh>`（`/effort <low|medium|high|xhigh>`）— <一句話依『剩餘待辦難度』說明理由，切勿無腦推最高階以免浪費額度：收尾/文書/格式化推 Flash·Low；常規單模組功能/測試推 Flash·Medium；跨模組重構/除錯推 Pro 或 Orchestrator·High；核心架構/併發/資安才推 Pro 或 Opus·XHigh>」。",
+    "B) 接著輸出一個獨立的 ```markdown 程式碼區塊（方便使用者一鍵點擊右上角 Copy 按鈕複製），內容精煉包含：",
+    "1. `[Token Saver 無縫交接包]` 標題、工作區／專案路徑，以及該新對話建議模型／強度",
     "2. 任務總目標與目前已完成進度",
     "3. 已新增／修改的關鍵檔案清單",
     "4. 關鍵架構決策、限制條件與已避開的坑（請新對話勿重複已完成工作）",
@@ -609,7 +619,7 @@ function handlePostInvocation({ payload, stateFile, state, rec, convId, manualHa
 
   if (manualHandoffRequested) {
     const msg =
-      "✅ 【Token Saver 無縫交接 Prompt 已在上方對話直接產出】請直接點擊上方程式碼區塊右上角【Copy】複製 → 開新對話貼上即可無縫接軌！";
+      "✅ 【Token Saver 無縫交接 Prompt 已在上方產出】開新對話後請先切換為上方推薦的「建議模型與強度」，再點程式碼區塊右上角【Copy】貼上，最省額度且無縫接軌！";
     process.stdout.write(toAsciiJson(buildErrorBannerResult(msg)));
     return;
   }
@@ -665,7 +675,7 @@ function handlePostInvocation({ payload, stateFile, state, rec, convId, manualHa
   if (isContext500k) {
     if (aiAlreadyWrotePromptThisTurn) {
       lines.push(
-        "• 👉 一步換窗：上方回覆末端已直接產出「無縫交接 Prompt」，點區塊右上角【Copy】→ 開新對話貼上即可！"
+        "• 👉 一步換窗最省額度：先開新對話並選好上方推薦的「建議模型與強度」，再點交接 Prompt 右上角【Copy】貼上送出！"
       );
     } else {
       // Turn jumped straight from <490k past 500k in one leap — embed ready-to-copy prompt right here immediately!
