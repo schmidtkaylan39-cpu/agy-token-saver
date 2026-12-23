@@ -1,9 +1,9 @@
 {
   "name": "token-saver",
   "displayName": "Token Saver",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "logo": "assets/logo.svg",
-  "description": "Aims to cut ~50% of Antigravity tokens from Turn 1 without hurting conversation or task quality: >=15k-gated T0-T4 subagent routing (flash_lite/flash/pro), 120k/180k/280k+ PreInvocation context & KV cache watchdog hook, parallel batching, context firewall, and measured transcript token audit.",
+  "description": "Aggressive eco-default Antigravity token saver (target 45-60%+ savings, 0 quality loss): >=12k-gated T0-T4 subagent routing, PostInvocation standalone red UI alert banner + desktop popup reporting exact wasted tokens & 500k switch-chat alarm, and measured transcript audit.",
   "author": {
     "name": "schmidtkaylan39-cpu",
     "url": "https://github.com/schmidtkaylan39-cpu"

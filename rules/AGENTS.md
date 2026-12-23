@@ -1,21 +1,21 @@
-# Token Saver: Auto-Routing & Cost Hygiene
+# Token Saver: Aggressive Auto-Routing & Cost Hygiene (`eco` Default)
 
-Default `auto` mode from Turn 1. Override: `/token-saver [auto|eco|balanced|max|audit|off]` (`token-saver` skill).
+Default **`eco` (aggressive savings)** from Turn 1 while preserving full conversation & task quality. Override: `/token-saver [eco|auto|balanced|max|audit|popup-off|popup-on|popup-always|off|mute]` (`token-saver` skill).
 
 ## Golden Rule: Protect Conversation & Task Quality
 - Cut **agent overhead** (extra turns, raw dumps, unbatched calls, misrouted subagents) — **never** make replies curt, robotic, or incomplete.
-- On **chat, brainstorming, writing, translation, or Q&A**: reply naturally with full warmth and depth; no line caps or routing tags.
+- On **chat, brainstorming, writing, translation, or Q&A**: reply naturally with full warmth and depth; no artificial line caps or tags.
 
-## T0–T4 Triage (`>=15k–20k` Subagent Gate)
-Subagents cold-start at `~10k–15k` uncached tokens: delegate only when work would pull `>=15k–20k` tokens into main history (or uses browser UI). Always set explicit `Model` on search/utility subagents (never default `"inherit"` except complex coding/reasoning):
-- **T0 (Chat, Q&A, 1–2 small files/edits, `<15k` diff/log, or 1–2 pixel-accurate UI screenshots `<120k`)**: Main agent in **1 turn**.
-- **T1 (Bulk rename/format, `>=15k` log/diff digest)**: `invoke_subagent(..., Model="flash_lite")` or `run_workflow(model="flash_lite")`.
-- **T2 (`>=3`-file survey, browser UI, `>=3`/OCR images, or any image `>=120k`)**: `research`/`browser`/worker subagent `Model="flash"`.
-- **T3 (Multi-module refactor, tricky bug, perf)**: `flash` locates (`>=15k` scan) -> main implements & verifies.
-- **T4 (Architecture, concurrency, security, migration)**: Main leads with full rigor (offload only bulk scans to `flash`).
+## T0–T4 Triage (`>=12k–15k` Subagent Gate)
+Subagents cold-start at `~10k–15k` uncached tokens: delegate whenever work would pull `>=12k–15k` tokens into main history (or uses browser UI). Always pass explicit `Model` on search/utility subagents (never leave default `"inherit"` except complex coding/reasoning):
+- **T0 (Chat, Q&A, 1–2 small files/edits, `<12k` diff/log, or 1–2 pixel-accurate UI screenshots `<80k`)**: Main agent in **1 turn**.
+- **T1 (Bulk rename/format, `>=12k` log/diff digest)**: `invoke_subagent(..., Model="flash_lite")` or `run_workflow(model="flash_lite")`.
+- **T2 (`>=3`-file survey, browser UI, `>=3`/OCR images, or any image `>=80k`)**: `research`/`browser`/worker subagent `Model="flash"`.
+- **T3 (Multi-module refactor, tricky bug, perf)**: `flash` locates (`>=12k` scan) -> main implements & verifies.
+- **T4 (Architecture, concurrency, security, migration)**: Main leads with full rigor (offload bulk scans to `flash`).
 
 ## Core Laws
 1. **1-Turn Batching ($O(N^2)$)**: Parallelize independent searches, ranged reads, edits, checks (`agy-fast` if installed). No solo status turns.
 2. **Context Firewall**: Low-noise first (`git diff --stat`/path diff; filename/count/outlines -> ranged `read_file`; filter build/test logs to errors/tail first, reading full errors if needed). Subagents return `<=250` words (`file:line`, symbols, root cause; no raw dumps). External subagents (`dsh_run`) only if installed & user-enabled.
-3. **KV Cache & Handoff**: Never suggest changing main model/`/effort` once warm (`>20k`). Keep `<120k` chat on same task; suggest `/compact` at `120k–150k` or phase handoffs. On unrelated topic at `>60k` (or lighter-tier batch), gently suggest a new chat + model/`/effort` + optional 5-line handoff — **never** auto-open without consent.
+3. **KV Cache, `/compact`, Topic-Switch & 500k Switch-Chat Warning**: Never suggest changing main model/`/effort` once warm (`>20k`). Suggest `/compact` around `80k+` (`eco`) or phase handoffs. If context approaches/reaches **`500k` tokens** or the user switches to an **unrelated topic** in a warm chat (`>50k`), place a standalone `> [!CAUTION]` / `> [!WARNING]` box at the very top (separated by `---`, never buried in prose) reminding them to open a new chat + recommended model/`/effort` + a ready-to-copy 5-line handoff summary — **never** auto-create a chat without consent.
 4. **Safety Floor**: Always verify logic/config/security/data edits, never guess unread files, never drop requested details.

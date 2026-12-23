@@ -1,6 +1,8 @@
 # AGY Token Saver（Antigravity 自動省流 ＆ 任務分級路由外掛）
 
-開箱即用的 **Google Antigravity** 外掛：從**每個新對話第 1 輪**自動啟用省流，以**省下約 50% Token 為目標**（實際幅度依任務而異，可用 `/token-saver audit` 量測），同時**完全不影響正常聊天、討論、寫作與程式碼品質**。
+開箱即用的 **Google Antigravity** 外掛：從**每個新對話第 1 輪預設啟用激進省流（`eco` 模式，目標省下 45%–60%+ 總流量／55%–75% 高階配額）**，同時**完全不影響正常聊天、討論、寫作與程式碼品質**。
+
+針對「提醒混在 AI 內文裡根本沒注意到」的痛點，v1.5 內建 **`PostInvocation` 獨立紅框警告卡 ＋ 系統桌面最上層跳出視窗**：一旦忘記按 `/compact`、中途亂切模型破快取、關掉省流，或達到 **50萬（500,000）Tokens 換對話上限**，立刻獨立跳窗告知**「你現在沒有使用省流系統做法！此次對話浪費了 XX,XXX tokens」**（消耗模型 **0 Token**，絕不跟回覆文字混在一起）。
 
 ---
 
@@ -10,15 +12,17 @@ Agent 對話帳單中，回覆文字只佔 **5–15%**；真正燒掉 **85–95%
 
 **Token Saver 只砍系統底層浪費，不動對人的對話品質：**
 - **自然對話保護（Golden Rule）**：一般聊天、腦力激盪、文案撰寫、翻譯或概念解說時，保持自然完整回覆、不強制行數上限、不顯示干擾性的路由標籤。
-- **自動任務分級路由（T0–T4，`≥15k–20k` 子代理門檻）**：
-  - 子代理冷啟動實測約需 `10k–15k` 未快取輸入，因此**小任務不亂派子代理**；超過 `15k–20k` 上下文影響（或瀏覽器任務）才派發，且探索／工具子代理**強制顯式指定 `Model="flash_lite"` 或 `"flash"`**（避免預設 `inherit` 誤跑昂貴主模型）：
-  - `T0`（對話 / 1–2 小檔微調 / `<15k` diff 與 log / `<120k` 會話下 **1–2 張需看像素細節的 UI 截圖**）：主代理 1 輪直做，0 子代理冷啟動開銷且不失真。
-  - `T1`（批次重命名、格式化、`≥15k` 長 log / diff 摘要）：派給 `Model="flash_lite"` 子代理或 `run_workflow(model="flash_lite")`。
-  - `T2`（`≥3` 檔程式碼庫調研、瀏覽器操作、`≥3` 張批量／OCR 讀圖或 `≥120k` 長對話讀圖）：派給 `Model="flash"` 子代理只回純文字結論。
-  - `T3`（跨模組重構、疑難除錯）：`flash` 先唯讀定位（`≥15k` 掃描）→ 主模型集中實作與驗證。
+- **自動任務分級路由（預設 `eco` 激進省流，`≥12k–15k` 子代理門檻）**：
+  - 子代理冷啟動實測約需 `10k–15k` 未快取輸入，小任務不亂派子代理；超過 `12k–15k` 上下文影響（或瀏覽器任務）立刻分流，且探索／工具子代理**強制顯式指定 `Model="flash_lite"` 或 `"flash"`**（杜絕預設 `inherit` 偷跑昂貴主模型）：
+  - `T0`（對話 / 1–2 小檔微調 / `<12k` diff 與 log / `<80k` 會話下 **1–2 張需看像素細節的 UI 截圖**）：主代理 1 輪直做，0 冷啟動開銷且不失真。
+  - `T1`（批次重命名、格式化、`≥12k` 長 log / diff 摘要）：派給 `Model="flash_lite"` 子代理或 `run_workflow(model="flash_lite")`。
+  - `T2`（`≥3` 檔程式碼庫調研、瀏覽器操作、`≥3` 張批量／OCR 讀圖或 `≥80k` 對話讀圖）：派給 `Model="flash"` 子代理只回純文字結論。
+  - `T3`（跨模組重構、疑難除錯）：`flash` 先唯讀定位（`≥12k` 掃描）→ 主模型集中實作與驗證。
   - `T4`（架構、併發、資安、資料遷移）：主模型全權高強度主導，絕不省安全驗證。
-- **並行批次 + 低噪上下文防火牆 + 智慧換窗／壓縮**：合併同輪獨立工具呼叫；查詢先走低噪模式（`git diff --stat`、先搜檔名／行數或大綱再區間 `read_file`、測試先篩錯誤尾段，需要時再讀完整錯誤以保除錯品質）；溫熱會話不亂切主模型以免 KV Cache 歸零；同任務達 120k–150k tokens 提醒 `/compact`，僅在長對話（`>60k`）切換無關新主題時溫和建議開新對話並附上建議模型／`/effort` 與可選 5 行交接摘要（絕不擅自開新窗，平常也不印常駐路由標籤以免浪費輸出與誤導切模型）。
-- **極簡階梯式水位 ＆ KV Cache 監控 Hook（`PreInvocation`）**：零依賴本機腳本讀取真實 `transcript.jsonl`，上下文跨過 **120k / 180k / 280k+（每 +120k）**（`eco` 為 **80k / 140k / 220k+**）或溫熱會話中途切模型導致 **KV Cache 歸零** 時，注入約 40 tokens 的一次性單行提示（含冷卻防洗版，平常完全靜默；`/compact` 後自動重置，`/token-saver off` 靜音，無 Node 環境自動安全降級）。
+- **獨立紅框警告卡 ＋ 桌面跳窗告知浪費 Token 數 ＋ 50萬 Token 換對話警報（`PostInvocation`，0 模型 Token）**：
+  - **絕不混進 AI 內文**：透過原生 `ERROR_MESSAGE` 獨立紅底卡片顯示於回覆下方，並同步彈出系統置頂警告視窗（支援 Windows / macOS / Linux），模型本身消耗 **0 Token**。
+  - **精算本輪浪費 Token 數**：未按 `/compact` 跨過 `80k / 140k`、中途切主模型造成 KV Cache 歸零、單輪灌入 `+35k` 巨量未快取資料，或輸入 `/token-saver off` 關閉省流時，直接顯示**「🚨 你現在沒有使用省流系統做法！此次對話浪費了：XX,XXX tokens」**。
+  - **🛑 50萬（500,000）Tokens 換對話提醒**：當單輪上下文達 **50萬 tokens**（每輪強制置頂警報）或本場對話累計實質消耗（未快取輸入＋輸出）每滿 **50萬 tokens** 里程碑時，自動跳出換對話警報（因 Antigravity 安全機制不允許外掛強行跳轉使用者當前視窗，由系統第一時間跳窗提醒你開新對話並可帶走 5 行交接摘要）。
 - **內建實測 Token 體檢工具（`/token-saver audit`）**：零外部依賴 Python 腳本，解析本機主對話 `transcript.jsonl`（預設自動排除背景子代理紀錄，可加 `--include-subagents`），列出溫熱緩存命中率、平均／峰值上下文、切模型重算量、重複讀檔、`inherit` 誤用與大型工具輸出次數等實測數據。
 
 > **關於「自動切換主模型與 `/effort`」的誠實說明**
@@ -56,16 +60,19 @@ agy plugin validate ~/.gemini/config/plugins/token-saver --strict
 
 ## 指令與模式切換
 
-新對話預設為 **`auto` 模式**，隨時可用斜線指令覆寫：
+新對話預設為 **`eco` 激進省流模式**，隨時可用斜線指令覆寫：
 
 | 指令 | 說明 |
 | :--- | :--- |
-| `/token-saver` 或 `/token-saver auto` | 預設常駐模式：保護對話品質，工程任務自動 T1–T4 分流與批次省流 |
-| `/token-saver eco` | 極致省流：更積極分流輕量模型、80k 即提醒 `/compact` |
+| `/token-saver` 或 `/token-saver eco` | **預設常駐激進省流**：`≥12k` 積極分流輕量模型、`80k / 140k` 提醒 `/compact`、50萬強制提醒換對話 |
+| `/token-saver auto` | 標準省流模式（`120k / 180k` 水位線，滿 50萬同樣提醒換對話） |
 | `/token-saver balanced` | 僅分流多檔探索、讀圖、長日誌與大批次作業 |
-| `/token-saver max` | 鎖定最高推理嚴謹度（T3/T4），僅維持並行批次與緩存保護 |
+| `/token-saver max` | 鎖定最高推理嚴謹度（T3/T4），維持並行批次、緩存保護與浪費警告 |
+| `/token-saver popup-always` | 超過省流線未按 `/compact` 時，**每一輪**都跳出系統桌面警告視窗 |
+| `/token-saver popup-off` / `popup-on` | 關閉／開啟桌面跳出視窗（仍保留對話下方獨立紅框警告卡） |
+| `/token-saver off` | 於本會話關閉省流（每輪會跳出警告告知「沒有使用省流系統」與本輪浪費 Token 數） |
+| `/token-saver mute` | 於本會話完全靜音紅框與彈窗（適合螢幕分享／簡報） |
 | `/token-saver audit` | 執行本機 `transcript.jsonl` 真實 Token 浪費體檢報告 |
-| `/token-saver off` | 僅於**當前會話**暫時關閉省流規則 |
 
 若要**全域開關或移除**，直接在 Antigravity 左側 **Skills & Customizations → Plugins → Token Saver** 一鍵切換即可即時生效。
 
@@ -76,9 +83,9 @@ agy plugin validate ~/.gemini/config/plugins/token-saver --strict
 ```text
 token-saver/
 ├── plugin.json                                     # Antigravity 外掛清單
-├── hooks.json                                      # 上下文水位與快取監控 Hook 設定
+├── hooks.json                                      # PostInvocation 獨立紅框與桌面彈窗監控設定
 ├── hooks/
-│   └── context_watchdog.mjs                        # PreInvocation 本地快速監控腳本（<5ms，跨線才提示）
+│   └── context_watchdog.mjs                        # 浪費精算、50萬換窗警報與跨平台跳窗腳本（0 模型 Token）
 ├── rules/
 │   └── AGENTS.md                                   # 21 行極簡常駐規則（常駐底噪減約 43%、開新窗即生效）
 └── skills/
