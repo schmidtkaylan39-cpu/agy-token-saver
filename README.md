@@ -3,8 +3,9 @@
 開箱即用的 **Google Antigravity** 外掛：從**每個新對話第 1 輪預設啟用激進省流（`eco` 模式，目標省下 45%–60%+ 總流量／55%–75% 高階配額）**，同時**完全不影響正常聊天、討論、寫作與程式碼品質**。
 
 針對「提醒混在 AI 內文裡根本沒注意到」與「長對話破 50萬 Token 換窗交接麻煩」兩大痛點，v1.7 全部在 **Antigravity 對話介面內原生完成（不彈任何干擾或易被系統攔截的外部桌面視窗）**：
-- **獨立紅框浪費警告卡（0 模型 Token）**：忘記按 `/compact`、中途亂切模型破快取或關掉省流時，直接在回覆下方獨立紅框顯示**「🚨 你現在沒有使用省流系統做法！此次對話浪費了 XX,XXX tokens」**（絕不跟 AI 回覆內文混在一起）。
-- **滿 50萬（500,000）Tokens 直接在對話內產出「左下角選單建議模型＆強度 ＋ 一鍵複製交接 Prompt」**：上下文到達 **50萬 tokens**（或隨時輸入 `/token-saver handoff`）時，AI 會直接對應 **Antigravity 左下角選單真實模型與強度**推薦最省配額的檔位（例如收尾推 `Gemini Hydrogen (Low)`、常規開發推 `Gemini Hydrogen / Helium (Medium)`、跨檔重構推 `Gemini Carbon (High)` 或 `Orchestrator`、核心架構才推 `Gemini Neon (Extra High)` 或 `Claude Opus 5.5 (High)`），並附上獨立 ```` ```markdown ```` **無縫交接 Prompt 區塊**——先在左下角選好模型 → 點右上角 **Copy** 貼上，**2 秒無縫接軌又省配額**！
+- **獨立紅框浪費警告卡（階梯式每階提醒 2 次，0 模型 Token）**：跨過 `80k` → `140k` → 之後每 `+80k`（`220k`、`300k`…）各提醒 **2 次**即靜默（避免每輪連跳造成視覺麻痺；若發生中途切模型破快取、單輪 `+35k` 爆灌或關閉省流則立即跳出），直接在回覆下方獨立紅框顯示**「🚨 你現在沒有使用省流系統做法！此次對話浪費了 XX,XXX tokens」**。
+- **程式碼優先（Code-Over-LLM）＋ 反 AI 垃圾（Anti-Slop）保護人類認知負荷**：結構化／重複性批次工作（批量改名、正則替換、大 Log/JSON/CSV 統計）直接跑一行本機腳本解決，連輕量 LLM 都不燒；禁止主動產出使用者未要求的長篇 `.md` 垃圾文件，大範圍調查先給 `<=15` 行高層地圖確認方向再深挖。
+- **滿 50萬（500,000）Tokens 直接在對話內產出「左下角選單建議模型＆強度 ＋ 保留試錯洞見的交接 Prompt」**：上下文到達 **50萬 tokens**（或隨時輸入 `/token-saver handoff`）時，直接對應 **Antigravity 左下角選單真實模型與強度**推薦最省配額檔位，並附上含**「關鍵決策原因與已排除死路（Why & Dead Ends）」**的 ```` ```markdown ```` **無縫交接 Prompt 區塊**——先選好模型 → 點右上角 **Copy** 貼上，不重踩死路、**2 秒無縫接軌**！
 
 ---
 
@@ -25,7 +26,7 @@ Agent 對話帳單中，回覆文字只佔 **5–15%**；真正燒掉 **85–95%
   - **獨立紅框絕不混進 AI 內文**：透過 `PostInvocation` 原生 `ERROR_MESSAGE` 獨立紅底卡片顯示於回覆下方，模型本身消耗 **0 Token**，無任何外部桌面彈窗。
   - **精算本輪浪費 Token 數**：未按 `/compact` 跨過 `80k / 140k`、中途切主模型造成 KV Cache 歸零、單輪灌入 `+35k` 巨量未快取資料，或輸入 `/token-saver off` 關閉省流時，直接顯示**「🚨 你現在沒有使用省流系統做法！此次對話浪費了：XX,XXX tokens」**。
   - **🛑 滿 50萬（500,000）Tokens 直接輸出「左下角選單建議模型／強度 ＋ 可複製交接 Prompt」**：平常 `PreInvocation` 100% 靜默（0 Token）；一旦上下文達 **50萬 tokens**（或隨時輸入 `/token-saver handoff`），直接針對**下一步剩餘工作量**推薦 Antigravity 左下角選單對應檔位（`Gemini Hydrogen` / `Gemini Helium` / `Gemini Carbon` / `Orchestrator` / `Gemini Neon` / `Claude Sonnet 5.5` / `Claude Opus 5.5` 與對應的 `Low` / `Medium` / `High` / `Extra High`），並輸出獨立 ```` ```markdown ```` **無縫交接 Prompt 區塊**，開新對話先選好建議模型再貼上，雙重省流！
-- **內建實測 Token 體檢工具（`/token-saver audit`）**：零外部依賴 Python 腳本，解析本機主對話 `transcript.jsonl`（預設自動排除背景子代理紀錄，可加 `--include-subagents`），列出溫熱緩存命中率、平均／峰值上下文、切模型重算量、重複讀檔、`inherit` 誤用與大型工具輸出次數等實測數據。
+- **內建實測 Token 體檢工具（`/token-saver audit`）**：零外部依賴 Python 腳本，同時列出**「主會話總帳 vs. 同期背景子代理總帳（一眼看穿背景子代理吃掉多少未快取額度）」**、溫熱緩存命中率、切模型重算量、逐檔機械改碼（建議改寫腳本）、`inherit` 誤用與大型工具輸出次數。
 
 > **關於「自動切換主模型與 `/effort`」的誠實說明**
 > Antigravity 平台目前不開放代理程式以工具直接改寫「當前主會話」的模型或 `/effort`（僅供使用者於 UI / CLI 手動選擇），且在已有上下文的溫熱會話中途切換主模型會**清空 KV Prompt Cache**、反而重算數萬至數十萬未快取 Token。因此本外掛在會話內透過 `invoke_subagent` / `run_workflow` **自動降檔分流**以守住 85–95% 緩存命中率，並僅在建議為無關新主題開新對話時才附上主模型與 `/effort` 檔位建議。

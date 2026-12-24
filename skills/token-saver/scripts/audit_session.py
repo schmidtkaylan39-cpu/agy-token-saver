@@ -50,7 +50,31 @@ def _has_user_input(path: Path) -> bool:
     return False
 
 
-def discover_transcripts(limit: int, include_subagents: bool = False) -> tuple[list[Path], int]:
+def _quick_sum_subagent_tokens(path: Path) -> dict[str, int]:
+    inp = 0
+    cache = 0
+    out = 0
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if '"PLANNER_RESPONSE"' not in line:
+                    continue
+                try:
+                    step = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if step.get("type") == "PLANNER_RESPONSE":
+                    inp += int(step.get("input_tokens") or 0)
+                    cache += int(step.get("cache_read_tokens") or 0)
+                    out += int(step.get("output_tokens") or 0)
+    except OSError:
+        pass
+    return {"uncached_input": inp, "cache_read": cache, "total_input": inp + cache, "output": out}
+
+
+def discover_transcripts(
+    limit: int, include_subagents: bool = False
+) -> tuple[list[Path], int, dict[str, int]]:
     found: list[tuple[float, Path]] = []
     for brain in find_brain_dirs():
         try:
@@ -66,19 +90,30 @@ def discover_transcripts(limit: int, include_subagents: bool = False) -> tuple[l
         except OSError:
             pass
     found.sort(key=lambda item: item[0], reverse=True)
+    zero_sub_Ledger = {"count": 0, "uncached_input": 0, "cache_read": 0, "total_input": 0, "output": 0}
     if include_subagents:
-        return [p for _, p in found[:limit]], 0
+        return [p for _, p in found[:limit]], 0, zero_sub_Ledger
 
     selected: list[Path] = []
-    skipped_subagents = 0
+    skipped_subagent_paths: list[Path] = []
     for _, tpath in found:
         if _has_user_input(tpath):
             selected.append(tpath)
             if len(selected) >= limit:
                 break
         else:
-            skipped_subagents += 1
-    return selected, skipped_subagents
+            skipped_subagent_paths.append(tpath)
+
+    sub_ledger = dict(zero_sub_Ledger)
+    sub_ledger["count"] = len(skipped_subagent_paths)
+    for sp in skipped_subagent_paths:
+        st = _quick_sum_subagent_tokens(sp)
+        sub_ledger["uncached_input"] += st["uncached_input"]
+        sub_ledger["cache_read"] += st["cache_read"]
+        sub_ledger["total_input"] += st["total_input"]
+        sub_ledger["output"] += st["output"]
+
+    return selected, len(skipped_subagent_paths), sub_ledger
 
 
 def _parse_arg_value(raw: Any) -> Any:
@@ -125,6 +160,8 @@ def audit_transcript(path: Path) -> dict[str, Any]:
     subagent_models: Counter[str] = Counter()
     dsh_calls = 0
     workflow_calls = 0
+    mechanical_file_edit_turns = 0
+    script_command_turns = 0
 
     with path.open("r", encoding="utf-8", errors="replace") as fh:
         for line in fh:
@@ -196,6 +233,8 @@ def audit_transcript(path: Path) -> dict[str, Any]:
             if _is_heavy_model(model) and len(tcalls) <= 1 and out <= 500:
                 overprovisioned_turns += 1
 
+            turn_has_file_edit = False
+            turn_has_script_cmd = False
             for tc in tcalls:
                 name = str(tc.get("name") or "")
                 args = tc.get("args") or {}
@@ -207,6 +246,10 @@ def audit_transcript(path: Path) -> dict[str, Any]:
                         read_signatures[(fpath, sline, eline)] += 1
                         if Path(fpath).suffix.lower() in IMAGE_EXTS:
                             image_reads.append(Path(fpath).name)
+                elif name in ("edit_file", "write_file"):
+                    turn_has_file_edit = True
+                elif "run_command" in name or "run_checks" in name:
+                    turn_has_script_cmd = True
                 elif name == "invoke_subagent":
                     sm = str(_parse_arg_value(args.get("Model")) or "inherit")
                     subagent_models[sm] += 1
@@ -214,6 +257,10 @@ def audit_transcript(path: Path) -> dict[str, Any]:
                     workflow_calls += 1
                 elif "dsh_run" in name:
                     dsh_calls += 1
+            if turn_has_script_cmd:
+                script_command_turns += 1
+            if turn_has_file_edit and not turn_has_script_cmd and len(tcalls) <= 2:
+                mechanical_file_edit_turns += 1
 
     dup_reads = {
         f"{Path(k[0]).name} ({k[1] or 1}-{k[2] or 'EOF'})": v
@@ -273,6 +320,11 @@ def audit_transcript(path: Path) -> dict[str, Any]:
             f"高階模型承擔 {overprovisioned_turns} 輪輕量步驟且未分流子代理，≥15k 掃描/摘要可改派 flash_lite/flash。"
         )
         est_saving_pct += 18
+    if mechanical_file_edit_turns >= 5:
+        issues.append(
+            f"偵測到 {mechanical_file_edit_turns} 輪逐檔單筆 edit/write_file，結構化／重複批次修改建議直接寫本機腳本或用 apply_edits 一次完成，免燒 LLM Token。"
+        )
+        est_saving_pct += 12
 
     est_saving_pct = min(75, est_saving_pct)
     if not issues:
@@ -306,6 +358,7 @@ def audit_transcript(path: Path) -> dict[str, Any]:
         "image_reads_count": len(image_reads),
         "heavy_tool_outputs": heavy_tool_outputs,
         "overprovisioned_turns": overprovisioned_turns,
+        "mechanical_file_edit_turns": mechanical_file_edit_turns,
         "subagent_models": dict(subagent_models),
         "workflow_calls": workflow_calls,
         "dsh_calls": dsh_calls,
@@ -315,18 +368,30 @@ def audit_transcript(path: Path) -> dict[str, Any]:
     }
 
 
-def format_report(reports: list[dict[str, Any]], skipped_subagents: int = 0) -> str:
+def format_report(
+    reports: list[dict[str, Any]],
+    skipped_subagents: int = 0,
+    sub_ledger: dict[str, int] | None = None,
+) -> str:
     if not reports:
         return "找不到本機 Antigravity 使用者對話 transcript.jsonl 紀錄（若要含子代理請加 --include-subagents）。"
 
     lines: list[str] = ["=== Antigravity Token Saver 會話稽核報告 ==="]
     total_in = sum(r["total_input_tokens"] for r in reports)
+    total_uncached = sum(r["uncached_input_tokens"] for r in reports)
     total_cache = sum(r["total_cache_read_tokens"] for r in reports)
     total_out = sum(r["total_output_tokens"] for r in reports)
-    skip_note = f"（已自動略過 {skipped_subagents} 筆背景子代理紀錄）" if skipped_subagents > 0 else ""
+    skip_note = f"（同期另有 {skipped_subagents} 筆背景子代理）" if skipped_subagents > 0 else ""
     lines.append(
-        f"統計範圍: {len(reports)} 個主會話{skip_note} | 總輸入: {total_in:,}（緩存命中: {total_cache:,}）| 總輸出: {total_out:,}"
+        f"主會話總帳 ({len(reports)} 個主對話{skip_note}): 總輸入 {total_in:,}（緩存命中 {total_cache:,}｜未緩存 {total_uncached:,}）| 總輸出 {total_out:,}"
     )
+    if sub_ledger and sub_ledger.get("count", 0) > 0:
+        sub_uncached = sub_ledger["uncached_input"]
+        combined_uncached = total_uncached + sub_uncached
+        sub_share = (sub_uncached / combined_uncached * 100.0) if combined_uncached > 0 else 0.0
+        lines.append(
+            f"背景子代理總帳 (同期 {sub_ledger['count']} 筆子代理): 總輸入 {sub_ledger['total_input']:,}（未緩存 {sub_uncached:,}，佔整體未緩存 {sub_share:.1f}%）| 總輸出 {sub_ledger['output']:,}"
+        )
 
     for idx, r in enumerate(reports, 1):
         lines.append("")
@@ -382,6 +447,7 @@ def main() -> int:
     args = parser.parse_args()
 
     skipped_subagents = 0
+    sub_ledger: dict[str, int] | None = None
     if args.path:
         paths = [Path(args.path)]
         if not paths[0].is_file():
@@ -389,13 +455,15 @@ def main() -> int:
             return 1
     else:
         limit = max(1, min(20, args.latest))
-        paths, skipped_subagents = discover_transcripts(limit, include_subagents=args.include_subagents)
+        paths, skipped_subagents, sub_ledger = discover_transcripts(
+            limit, include_subagents=args.include_subagents
+        )
 
     reports = [audit_transcript(p) for p in paths]
     if args.json:
         print(json.dumps(reports, ensure_ascii=False, indent=2))
     else:
-        print(format_report(reports, skipped_subagents=skipped_subagents))
+        print(format_report(reports, skipped_subagents=skipped_subagents, sub_ledger=sub_ledger))
     return 0
 
 

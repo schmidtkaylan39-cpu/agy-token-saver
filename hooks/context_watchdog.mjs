@@ -19,11 +19,13 @@ import path from "node:path";
 const MAX_SCAN_BYTES = 4 * 1024 * 1024;
 const MAX_STATE_ENTRIES = 60;
 const STATE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 6;
 
 const SWITCH_CHAT_LIMIT = 500000; // 50萬 Token 換對話門檻
 const PRE_HANDOFF_TRIGGER = 490000; // 接近 50萬當輪即直接讓 AI 順手產出交接 Prompt（免多花一輪）
 const HANDOFF_REPEAT_STEP = 100000; // 超過 50萬後若仍繼續對話，每 +10萬（60萬、70萬…）再次自動更新 Prompt
+const WATERMARK_LADDER_STEP = 80000; // 過 hardLimit (140k/180k) 後每 +80k 為下一階梯
+const WARNS_PER_WATERMARK_TIER = 2; // 每個水位階梯（80k -> 140k -> 220k -> 300k...）固定提醒 2 次即靜默，防視覺疲勞
 
 function readStdin() {
   try {
@@ -281,8 +283,9 @@ function buildFallbackPromptText({ convId, cwd, workspacePaths, latestContext, a
     `2. 初始目標：${goal}`,
     `3. 最近進度演進：${recent}`,
     `4. 已修改關鍵檔案：${files}`,
-    lastReply ? `5. 上一輪完成狀態：${lastReply}` : null,
-    "請直接接手上述脈絡與已完成進度（勿重複已完成工作），協助我繼續下一步：",
+    lastReply ? `5. 上一輪完成狀態與決策脈絡：${lastReply}` : null,
+    `6. 原對話完整紀錄索引（僅在需要確認試錯細節時按區間讀取，勿整檔讀）：brain/${convId}/.system_generated/logs/transcript.jsonl`,
+    "請直接接手上述脈絡與已完成進度（勿重複已完成工作或已排除的失敗路徑），協助我繼續下一步：",
   ]
     .filter((x) => x !== null)
     .join("\n");
@@ -326,8 +329,8 @@ function createDefaultRecord() {
     mode: "eco", // Default aggressive eco mode
     disabled: false, // /token-saver off -> warns every turn with wasted tokens
     silent: false, // /token-saver mute -> complete silence
-    warnedSoft: false,
-    warnedHard: false,
+    watermarkTier: 0, // 0 = <soft, 1 = soft (80k), 2 = hard (140k), 3 = +80k (220k)...
+    watermarkTierCount: 0, // warns emitted in current watermarkTier (capped at WARNS_PER_WATERMARK_TIER = 2)
     lastHandoffTier: 0, // 0 = <500k, 1 = 500k, 2 = 600k...
     lastPreInjectedUserStep: -1,
     preHandoffInjectedUserStep: -1,
@@ -338,16 +341,36 @@ function createDefaultRecord() {
   };
 }
 
+function computeWatermarkTier(contextTokens, softLimit, hardLimit) {
+  if (contextTokens < softLimit) return 0;
+  if (contextTokens < hardLimit) return 1;
+  return 2 + Math.floor((contextTokens - hardLimit) / WATERMARK_LADDER_STEP);
+}
+
+function getWatermarkTierThreshold(tier, softLimit, hardLimit) {
+  if (tier <= 0) return 0;
+  if (tier === 1) return softLimit;
+  return hardLimit + (tier - 2) * WATERMARK_LADDER_STEP;
+}
+
 function migrateRecord(existing) {
   if (!existing || typeof existing !== "object") return createDefaultRecord();
   if (existing.schemaVersion === SCHEMA_VERSION) return existing;
+  const mode = existing.schemaVersion >= 2 && existing.mode ? existing.mode : "eco";
+  const softLimit = mode === "eco" ? 80000 : 120000;
+  const hardLimit = mode === "eco" ? 140000 : 180000;
+  const lastContext = Number(existing.lastContext || 0);
+  const migratedTier = existing.warnedSoft ? computeWatermarkTier(lastContext, softLimit, hardLimit) : 0;
   return {
     ...createDefaultRecord(),
-    mode: existing.schemaVersion >= 2 && existing.mode ? existing.mode : "eco",
+    mode,
     disabled: Boolean(existing.disabled ?? existing.muted),
     silent: Boolean(existing.silent),
-    warnedSoft: Boolean(existing.warnedSoft),
-    warnedHard: Boolean(existing.warnedHard),
+    watermarkTier: migratedTier,
+    watermarkTierCount: migratedTier > 0 ? 1 : 0,
+    lastHandoffTier: Number(existing.lastHandoffTier || 0),
+    lastPreInjectedUserStep: Number(existing.lastPreInjectedUserStep ?? -1),
+    preHandoffInjectedUserStep: Number(existing.preHandoffInjectedUserStep ?? -1),
     lastEvaluatedStep:
       typeof existing.lastEvaluatedStep === "number"
         ? existing.lastEvaluatedStep
@@ -355,7 +378,7 @@ function migrateRecord(existing) {
           ? existing.lastStep
           : -1,
     lastModel: String(existing.lastModel || ""),
-    lastContext: Number(existing.lastContext || 0),
+    lastContext,
     updatedAt: Date.now(),
   };
 }
@@ -477,11 +500,11 @@ function handlePreInvocation({ payload, stateFile, state, rec, convId, manualHan
     "   - 常規功能開發／UI 微調／單模組改碼／補測試 → `Gemini Hydrogen (Medium)` 或 `Gemini Helium (Medium)`（若想省 Gemini 額度可備註 `Claude Sonnet 5.5 (Medium)`）",
     "   - 跨檔案重構／複雜除錯／多模組串接 → `Gemini Carbon (High)` 或 `Orchestrator`（備選 `Claude Sonnet 5.5 (High)`；注意 Carbon 與 Claude 最高為 High，無 Extra High）",
     "   - 核心架構設計／高併發／資安攻防 → 才推薦 `Gemini Neon (High / Extra High)` 或 `Claude Opus 5.5 (High)`",
-    "B) 接著輸出一個獨立的 ```markdown 程式碼區塊（方便使用者一鍵點擊右上角 Copy 按鈕複製），內容精煉包含：",
+    "B) 接著輸出一個獨立的 ```markdown 程式碼區塊（方便使用者一鍵點擊右上角 Copy 按鈕複製），內容精煉且保留思考洞見（拒絕空洞總結），包含：",
     "1. `[Token Saver 無縫交接包]` 標題、工作區／專案路徑，以及上述新對話左下角建議模型與強度",
     "2. 任務總目標與目前已完成進度",
     "3. 已新增／修改的關鍵檔案清單",
-    "4. 關鍵架構決策、限制條件與已避開的坑（請新對話勿重複已完成工作）",
+    "4. 關鍵決策原因與已排除的死路（Why & Dead Ends：明確寫出為什麼這樣設計、試過哪條路不通／踩過什麼坑，防止新對話因沒走過試錯過程而重踩死路或重複已完成工作）",
     "5. 下一步明確待辦事項",
   ].join("\n");
 
@@ -538,15 +561,22 @@ function handlePostInvocation({ payload, stateFile, state, rec, convId, manualHa
   const latestContext = latestUncached + latestCached;
   const latestCacheHitPct = latestContext > 0 ? Math.round((latestCached / latestContext) * 100) : 0;
 
+  // Rearm watermark ladder cleanly after /compact shrinks context
+  const currentWmTier = computeWatermarkTier(latestContext, softLimit, hardLimit);
   if (latestContext < Math.round(softLimit * 0.75)) {
-    if (rec.warnedSoft || rec.warnedHard) {
-      rec.warnedSoft = false;
-      rec.warnedHard = false;
+    if (rec.watermarkTier !== 0 || rec.watermarkTierCount !== 0) {
+      rec.watermarkTier = 0;
+      rec.watermarkTierCount = 0;
       stateChanged = true;
     }
-  } else if (rec.warnedHard && latestContext < Math.round(hardLimit * 0.75)) {
-    rec.warnedHard = false;
-    stateChanged = true;
+  } else if (currentWmTier < Number(rec.watermarkTier || 0)) {
+    const prevTierFloor = getWatermarkTierThreshold(Number(rec.watermarkTier || 0), softLimit, hardLimit);
+    if (latestContext < Math.round(prevTierFloor * 0.85)) {
+      // Context shrank after /compact into a lower tier: re-arm higher tiers without nagging on the compact turn
+      rec.watermarkTier = currentWmTier;
+      rec.watermarkTierCount = WARNS_PER_WATERMARK_TIER;
+      stateChanged = true;
+    }
   }
   if (rec.lastHandoffTier > 0 && latestContext < 350000) {
     rec.lastHandoffTier = 0;
@@ -610,10 +640,31 @@ function handlePostInvocation({ payload, stateFile, state, rec, convId, manualHa
   const isContext500k = latestContext >= SWITCH_CHAT_LIMIT;
   const aiAlreadyWrotePromptThisTurn =
     lastUserStepIdx >= 0 && rec.preHandoffInjectedUserStep === lastUserStepIdx;
-  const wasAlreadyWarnedSoft = rec.warnedSoft;
 
-  if (latestContext >= softLimit) rec.warnedSoft = true;
-  if (latestContext >= hardLimit) rec.warnedHard = true;
+  // Step-ladder watermark firing rule:
+  // Each ladder tier (eco: 80k -> 140k -> 220k -> 300k...; auto: 120k -> 180k -> 260k...)
+  // fires at most WARNS_PER_WATERMARK_TIER (2) times, then stays quiet until the next tier!
+  let shouldWarnWatermark = false;
+  let activeTierThreshold = 0;
+  let activeTierWarnNum = 0;
+
+  if (currentWmTier > 0 && !isContext500k) {
+    activeTierThreshold = getWatermarkTierThreshold(currentWmTier, softLimit, hardLimit);
+    if (currentWmTier > Number(rec.watermarkTier || 0)) {
+      rec.watermarkTier = currentWmTier;
+      rec.watermarkTierCount = 1;
+      shouldWarnWatermark = true;
+      activeTierWarnNum = 1;
+    } else if (
+      currentWmTier === Number(rec.watermarkTier || 0) &&
+      Number(rec.watermarkTierCount || 0) < WARNS_PER_WATERMARK_TIER
+    ) {
+      rec.watermarkTierCount = Number(rec.watermarkTierCount || 0) + 1;
+      shouldWarnWatermark = true;
+      activeTierWarnNum = rec.watermarkTierCount;
+    }
+  }
+
   if (isContext500k && rec.lastHandoffTier < 1) rec.lastHandoffTier = 1;
   rec.lastEvaluatedStep = latestStepIdx;
   rec.lastModel = String(latest.model || runningPrevModel);
@@ -639,14 +690,14 @@ function handlePostInvocation({ payload, stateFile, state, rec, convId, manualHa
   if (switchInfo) {
     reasons.push(`中途切換主模型（${switchInfo.from} → ${switchInfo.to}）導致 KV Cache 歸零重算`);
   }
-  if (overLimitSteps > 0 && !isContext500k) {
-    if (wasAlreadyWarnedSoft || latestContext >= hardLimit) {
+  if (shouldWarnWatermark) {
+    if (activeTierWarnNum === 1 && currentWmTier === 1) {
       reasons.push(
-        `上下文已達 ${fmtK(latestContext)}（超過 ${fmtK(softLimit)} 省流線，快取 ${latestCacheHitPct}%）仍未執行 /compact 或換新對話`
+        `上下文剛跨過 ${fmtK(activeTierThreshold)} 省流線（目前 ${fmtK(latestContext)}，快取 ${latestCacheHitPct}%｜本階段提醒 ${activeTierWarnNum}/${WARNS_PER_WATERMARK_TIER}）`
       );
     } else {
       reasons.push(
-        `上下文剛跨過 ${fmtK(softLimit)} 激進省流線（目前 ${fmtK(latestContext)}，快取 ${latestCacheHitPct}%）`
+        `上下文已達 ${fmtK(latestContext)}（跨過 ${fmtK(activeTierThreshold)} 警戒階梯，快取 ${latestCacheHitPct}%｜本階段提醒 ${activeTierWarnNum}/${WARNS_PER_WATERMARK_TIER}）仍未執行 /compact 或換新對話`
       );
     }
   }
@@ -660,7 +711,11 @@ function handlePostInvocation({ payload, stateFile, state, rec, convId, manualHa
   }
 
   const isHardViolation =
-    rec.disabled || Boolean(switchInfo) || wasAlreadyWarnedSoft || latestContext >= hardLimit || rawSpikeTokens > 0;
+    rec.disabled ||
+    Boolean(switchInfo) ||
+    rawSpikeTokens > 0 ||
+    currentWmTier >= 2 ||
+    activeTierWarnNum >= 2;
 
   let headerLine;
   if (isContext500k) {
